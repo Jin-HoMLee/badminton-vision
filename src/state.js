@@ -26,6 +26,9 @@
     // Developer-only rally-boundary reviews are separate from shot labels.
     // Each canonical JSON document is owned by its stable video key.
     rallyReviewsByVideo: {},
+    // Intake receipts survive undo/import so repeat estimates cannot restore
+    // a draft the reviewer deliberately removed from the document.
+    rallyEstimateReceiptsByVideo: {},
     // Evidence visibility is independent from analyzer execution. These
     // preferences survive every live result rerender; unavailable groups keep
     // their remembered value without implying that evidence exists.
@@ -660,6 +663,7 @@
     value.settings = Object.assign({}, defaults.settings, copySettings(raw.settings));
     value.sourceProvenanceByVideo = copySourceProvenanceMap(raw.sourceProvenanceByVideo, options);
     value.rallyReviewsByVideo = copyRallyReviewMap(raw.rallyReviewsByVideo);
+    value.rallyEstimateReceiptsByVideo = copyRallyReviewMap(raw.rallyEstimateReceiptsByVideo);
     value.panelOverrides = copyPanelOverrides(raw.panelOverrides);
     value.panelsByVideo = copyPanelVisibilityMap(raw.panelsByVideo);
     value.panelOverridesByVideo = copyPanelOverridesMap(raw.panelOverridesByVideo);
@@ -891,7 +895,13 @@
         var rallyReviews = copyRallyReviewMap(current.rallyReviewsByVideo);
         if (action.document && typeof action.document === "object") rallyReviews[rallyKey] = clone(action.document);
         else delete rallyReviews[rallyKey];
-        return initialExtensionState(Object.assign({}, current, { rallyReviewsByVideo: rallyReviews }));
+        var receipts = copyRallyReviewMap(current.rallyEstimateReceiptsByVideo);
+        if (action.estimateReceipt) {
+          receipts[rallyKey] = Object.assign({}, receipts[rallyKey]);
+          receipts[rallyKey][action.estimateReceipt.id] = true;
+          receipts[rallyKey]["range:" + action.estimateReceipt.rangeKey] = true;
+        }
+        return initialExtensionState(Object.assign({}, current, { rallyReviewsByVideo: rallyReviews, rallyEstimateReceiptsByVideo: receipts }));
       }
       case "SET_PANELS": {
         var nextPanels = Object.assign({}, current.panels);

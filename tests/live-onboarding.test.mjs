@@ -171,7 +171,7 @@ class FakeDocument extends FakeNode {
   }
 }
 
-async function createSession({ bundle = false, storedState = { videoKey: "youtube:real-match", enabled: false, seeded: false }, runtimeError = null, videoPresent = true } = {}) {
+async function createSession({ videoUrl = "https://www.youtube.com/watch?v=real-match", bundle = false, storedState = { videoKey: "youtube:real-match", enabled: false, seeded: false }, runtimeError = null, videoPresent = true } = {}) {
   const documentRef = new FakeDocument();
   const video = videoPresent ? new FakeNode("video") : null;
   if (video) {
@@ -218,7 +218,7 @@ async function createSession({ bundle = false, storedState = { videoKey: "youtub
     document: documentRef,
     window: null,
     chrome: chromeApi,
-    location: { href: "https://www.youtube.com/watch?v=real-match" },
+    location: { href: videoUrl },
     URL,
     Blob,
     setTimeout,
@@ -274,6 +274,7 @@ async function createSession({ bundle = false, storedState = { videoKey: "youtub
     get runtimeStarts() { return runtimeStarts; },
     get runtimeStops() { return runtimeStops; },
     runtimeUpdate(view) { runtimeChange?.(view); },
+    runtimePublisher() { return runtimeOnChange; },
     publishRuntimeView(view) { assert.equal(typeof runtimeOnChange, "function"); runtimeOnChange(view); },
     emitWindow(name, event = {}) { (windowListeners[name] || []).slice().forEach((listener) => listener(Object.assign({ type: name }, event))); },
     emitMutations(records) { mutationObserverCallback?.(records); },
@@ -3640,4 +3641,154 @@ test("first-open settings placement clamps as last resort only when no column is
   } finally {
     FakeNode.prototype.appendChild = originalAppend;
   }
+});
+
+// Accepted estimate-review specification: annotation replay proves intake and human
+// review, never detector accuracy. This test owns the content intake journey.
+test("completed annotation estimates become pending video-local drafts without replay or playback writes", async () => {
+  const { estimateReplay } = await import('./support/estimate-replay.mjs');
+  const { timeline, views } = await estimateReplay();
+  const completed = views.find(view => view.result.rallyEnd.status === 'completed');
+  const nextActive = views.find(view => view.result.rally.status === 'in_progress' && view.result.rallyEnd.status === 'completed');
+  assert.ok(completed && nextActive, 'real composition must complete a rally and then start another');
+  const apiSession = await createSession();
+  const api = apiSession.context.BVRallyLabeler;
+  const videoKey = apiSession.context.BVState.videoKeyForUrl(timeline.url);
+  const review = api.createDocument({ sourceId: 'annotated-review', videoKey: videoKey, startSec: timeline.window.start, endSec: timeline.window.end });
+  const storedState = { videoKey: videoKey, enabled: true, settings: { rallyLabelerEnabled: true }, rallyReviewsByVideo: { [videoKey]: review } };
+  const session = await createSession({ videoUrl: timeline.url, storedState });
+  session.flushStorage();
+  const panel = () => session.overlayRoot().querySelector('[data-bso-panel="rallyLabeler"]');
+  const action = () => panel().querySelector('[data-bso-rally-add-estimate]');
+  const saved = () => session.storageWrites.filter(x => x.bvState).at(-1).bvState;
+  const doc = () => saved().rallyReviewsByVideo[videoKey];
+  let playbackWrites = 0;
+  for (const key of ['currentTime', 'paused', 'muted', 'playbackRate', 'src']) {
+    let value = session.video[key];
+    Object.defineProperty(session.video, key, { configurable: true, get: () => value, set: next => { playbackWrites++; value = next; } });
+  }
+  assert.equal(action().disabled, true);
+  for (const view of views) {
+    session.publishRuntimeView(view);
+    if (view === completed) break;
+  }
+  assert.equal(action().disabled, false, 'completed annotation replay enables intake');
+  const countsBefore = saved().rally;
+  action().dispatchEvent({ type: 'click' });
+  assert.equal(doc().intervals.length, 1);
+  const interval = doc().intervals[0];
+  assert.equal(interval.action, 'unresolved');
+  assert.equal(interval.comment, '');
+  assert.equal(interval.verifier, '');
+  assert.equal(interval.verifiedAt, '');
+  assert.ok(Math.abs(interval.original.startSec - timeline.rallyActive[0].start) <= 2, 'proposal start remains near the annotated first rally');
+  assert.ok(Math.abs(interval.original.endSec - timeline.rallyActive[0].end) <= 3, 'proposal end remains near the annotated first rally');
+  assert.equal(saved().rally, countsBefore, 'intake does not change the live count');
+  assert.equal(panel().querySelector('[data-bso-rally-complete]').getAttribute('data-bso-rally-complete'), 'false');
+  session.publishRuntimeView(nextActive);
+  assert.equal(action().disabled, true, 'the second active rally does not mix its start with the previous end');
+  const writes = session.storageWrites.length;
+  action().dispatchEvent({ type: 'click' });
+  assert.equal(session.storageWrites.length, writes, 'even an old retained button cannot repeat intake');
+  assert.equal(doc().intervals.length, 1);
+
+  const edit = panel().querySelector('[data-bso-rally-start-input]');
+  edit.value = String(interval.original.startSec + .25);
+  edit.dispatchEvent({ type: 'change', target: edit });
+  let editor = panel().querySelector('[data-bso-rally-editor]');
+  editor.querySelector('[data-bso-rally-comment]').value = 'Boundary checked against annotation metadata.';
+  editor.querySelector('[data-bso-rally-verifier]').value = 'annotation-reviewer';
+  editor.querySelector('[data-bso-rally-date]').value = '2026-09-20';
+  buttonWithText(editor, 'Save correction').dispatchEvent({ type: 'click' });
+  const corrected = JSON.stringify(doc().intervals[0]);
+  session.publishRuntimeView(completed);
+  assert.equal(action().disabled, true);
+  assert.equal(JSON.stringify(doc().intervals[0]), corrected, 'repeat evidence cannot overwrite the correction');
+  assert.equal(doc().intervals[0].original.startSec, interval.original.startSec);
+  assert.equal(api.completion(doc()).complete, true, 'existing verified gate accepts human correction evidence');
+  buttonWithText(panel(), 'Export verified JSON').dispatchEvent({ type: 'click' });
+  const exported = session.context.__BV_CONTENT_SINGLETON_V1__.lastRallyExportJson;
+  assert.ok(exported, 'the existing verified export action produces JSON for the reviewed estimate');
+  assert.equal(api.serialize(api.parse(exported, { videoKey: videoKey }).document), exported);
+
+  editor = panel().querySelector('[data-bso-rally-editor]');
+  buttonWithText(editor, 'Remove false positive').dispatchEvent({ type: 'click' });
+  assert.equal(doc().intervals[0].action, 'removal');
+  const removed = JSON.stringify(doc());
+  session.publishRuntimeView(completed);
+  action().dispatchEvent({ type: 'click' });
+  assert.equal(JSON.stringify(doc()), removed);
+  assert.equal(playbackWrites, 0, 'all intake, review, removal and repeat delivery leave playback untouched');
+
+  const reloaded = await createSession({ videoUrl: timeline.url, storedState: saved() });
+  reloaded.flushStorage();
+  reloaded.publishRuntimeView(completed);
+  assert.equal(reloaded.overlayRoot().querySelector('[data-bso-rally-add-estimate]').disabled, true, 'reload preserves the removal and receipt');
+  const sameRange = structuredClone(completed);
+  sameRange.result.rallyEnd.rally_id = 'new-session-same-range';
+  reloaded.publishRuntimeView(sameRange);
+  assert.equal(reloaded.overlayRoot().querySelector('[data-bso-rally-add-estimate]').disabled, true, 'identical original bounds cannot resurrect the removal under another result id');
+
+  const fresh = await createSession({ videoUrl: timeline.url, storedState });
+  fresh.flushStorage();
+  fresh.publishRuntimeView(nextActive);
+  fresh.overlayRoot().querySelector('[data-bso-rally-add-estimate]').dispatchEvent({ type: 'click' });
+  const captured = fresh.storageWrites.filter(x => x.bvState).at(-1).bvState.rallyReviewsByVideo[videoKey].intervals[0];
+  assert.equal(captured.original.startSec, interval.original.startSec, 'saving during the second rally uses the completed record start');
+  assert.equal(captured.original.endSec, interval.original.endSec);
+  const secondCompleted = views.find(view => view.result.rallyEnd.status === 'completed' && view.result.rallyEnd.rally_id !== completed.result.rallyEnd.rally_id);
+  assert.ok(secondCompleted, 'the committed replay completes another rally');
+  fresh.publishRuntimeView(secondCompleted);
+  assert.equal(fresh.overlayRoot().querySelector('[data-bso-rally-add-estimate]').disabled, false);
+  fresh.overlayRoot().querySelector('[data-bso-rally-add-estimate]').dispatchEvent({ type: 'click' });
+  const twoDrafts = fresh.storageWrites.filter(x => x.bvState).at(-1).bvState.rallyReviewsByVideo[videoKey].intervals;
+  assert.equal(twoDrafts.length, 2, 'a different completed rally can be saved separately');
+  assert.ok(twoDrafts[1].original.startSec > twoDrafts[0].original.endSec);
+  assert.equal(twoDrafts[1].action, 'unresolved');
+  const latePublish = fresh.runtimePublisher();
+  fresh.context.location.href = 'https://www.youtube.com/watch?v=other-match';
+  fresh.emitWindow('yt-navigate-finish');
+  const phaseAfterNavigation = fresh.host().getAttribute('data-bso-runtime-phase');
+  latePublish({ ...completed, phase: 'fallback' });
+  const foreignAction = fresh.overlayRoot().querySelector('[data-bso-rally-add-estimate]');
+  assert.ok(!foreignAction || foreignAction.disabled, 'late old-video delivery cannot cross navigation');
+  assert.equal(fresh.host().getAttribute('data-bso-runtime-phase'), phaseAfterNavigation, 'the old runtime callback cannot update diagnostics after navigation');
+});
+
+// The estimate-review specification excludes stale, unfinished, fallback, fixture and foreign
+// evidence. This test owns the rejection matrix at the intake interface.
+test("estimate intake rejects unsafe evidence and retains receipts across undo", async () => {
+  const { estimateReplay } = await import('./support/estimate-replay.mjs');
+  const { timeline, views } = await estimateReplay();
+  const completed = views.find(view => view.result.rallyEnd.status === 'completed');
+  const session = await createSession();
+  const api = session.context.BVRallyLabeler;
+  const videoKey = session.context.BVState.videoKeyForUrl(timeline.url);
+  const review = api.createDocument({ sourceId: 'rejection-review', videoKey: videoKey, startSec: timeline.window.start, endSec: timeline.window.end });
+  const context = { videoKey: videoKey, sessionId: 'test-session' };
+  assert.equal(api.latestEstimate(review, completed, context).ok, true);
+  const mutations = [
+    x => { x.stale = true; }, x => { x.phase = 'fallback'; }, x => { x.inference = false; },
+    x => { x.fallbacks = ['backend-unavailable']; }, x => { x.analyzer = 'fixture-probe-v1'; },
+    x => { x.result.kind = 'runtime-integration-probe'; }, x => { x.result.runtimeIntegrationTest = true; },
+    x => { x.sessionId = 'previous-session'; }, x => { x.result.rallyEnd.status = 'in_progress'; },
+    x => { delete x.result.rallyEnd.start_media_time; }, x => { x.result.rallyEnd.end_media_time = null; },
+    x => { x.result.rallyEnd.start_media_time = timeline.window.start - 1; },
+    x => { x.result.rallyEnd.end_media_time = timeline.window.end + 1; },
+    x => { x.currentMediaTime = timeline.window.start; }
+  ];
+  for (const mutate of mutations) {
+    const view = structuredClone(completed); mutate(view);
+    assert.equal(api.latestEstimate(review, view, context).ok, false, mutate.toString());
+  }
+  assert.equal(api.latestEstimate(review, completed, { ...context, videoKey: 'youtube:other' }).ok, false);
+  const active = await createSession({ videoUrl: timeline.url, storedState: { videoKey: videoKey, enabled: true, settings: { rallyLabelerEnabled: true }, rallyReviewsByVideo: { [videoKey]: review } } });
+  active.flushStorage(); active.publishRuntimeView(completed);
+  active.overlayRoot().querySelector('[data-bso-rally-add-estimate]').dispatchEvent({ type: 'click' });
+  buttonWithText(active.overlayRoot(), 'Undo').dispatchEvent({ type: 'click' });
+  active.publishRuntimeView(completed);
+  assert.equal(active.overlayRoot().querySelector('[data-bso-rally-add-estimate]').disabled, true, 'undo cannot make repeated evidence restore a deleted draft');
+  const state = active.storageWrites.filter(x => x.bvState).at(-1).bvState;
+  assert.equal(state.rallyReviewsByVideo[videoKey].intervals.length, 0);
+  assert.ok(Object.keys(state.rallyEstimateReceiptsByVideo[videoKey]).length > 0);
 });

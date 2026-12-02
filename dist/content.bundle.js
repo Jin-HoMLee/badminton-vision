@@ -2364,6 +2364,7 @@
           fallbacks: Array.isArray(resultCapabilities.fallbacks) ? resultCapabilities.fallbacks.slice() : view.fallbacks,
           capabilities: resultCapabilities,
           result: message.result || null,
+          sessionId: message.sessionId,
           currentMediaTime: Number.isFinite(currentMediaTime) ? currentMediaTime : view.currentMediaTime,
           ageSeconds: Number.isFinite(sync.ageSeconds) ? sync.ageSeconds : view.ageSeconds,
           stale: sync.stale == null ? view.stale : Boolean(sync.stale)
@@ -7624,6 +7625,44 @@
       return type !== "button" && type !== "submit" && type !== "reset" && type !== "checkbox" && type !== "radio" && type !== "file" && type !== "range" && type !== "color" && type !== "image";
     }
 
+    function latestEstimate(documentValue, view, context) {
+      context = context || {};
+      var unavailable = { ok: false, reason: "No completed synchronized estimate for this video." };
+      if (!documentValue || !view || !context.sessionId || view.sessionId !== context.sessionId || !context.videoKey || documentValue.source.videoKey !== context.videoKey ||
+        view.phase !== "result" || view.inference !== true || view.stale !== false ||
+        !view.analyzer || view.analyzer === "none" || /fixture|probe/i.test(view.analyzer) ||
+        (view.fallbacks || []).length || !view.result || view.result.runtimeIntegrationTest || /fixture|probe/i.test(view.result.kind || "")) return unavailable;
+      // The active rally may already be the next rally. Both bounds must belong
+      // to the completed record carried by this synchronized envelope alone.
+      var record = view.result.rallyEnd;
+      if (!record || record.status !== "completed" || record.state !== "estimated" || record.source !== "estimated" ||
+        record.evidence_state !== "suggested" || !record.rally_id ||
+        !Number.isFinite(record.start_media_time) || !Number.isFinite(record.end_media_time) ||
+        record.start_media_time < 0 || record.start_media_time >= record.end_media_time ||
+        !Number.isFinite(view.currentMediaTime) || record.end_media_time > view.currentMediaTime) return unavailable;
+      var windowBounds = documentValue.source.reviewWindow;
+      if (record.start_media_time < windowBounds.startSec || record.end_media_time > windowBounds.endSec) {
+        return { ok: false, reason: "The completed estimate is outside this review window." };
+      }
+      var bounds = { startSec: roundSeconds(record.start_media_time), endSec: roundSeconds(record.end_media_time) };
+      if (bounds.startSec >= bounds.endSec) return unavailable;
+      var id = documentValue.source.id + ":estimate:" + encodeURIComponent(context.sessionId) + ":" + encodeURIComponent(record.rally_id);
+      var rangeKey = bounds.startSec + ":" + bounds.endSec;
+      var receipts = context.receipts || {};
+      var duplicate = receipts[id] || receipts["range:" + rangeKey] || documentValue.intervals.some(function (item) {
+        return item.id === id || item.original && item.original.startSec === bounds.startSec && item.original.endSec === bounds.endSec;
+      });
+      if (duplicate) return { ok: false, reason: "This estimate is already saved or was removed from review." };
+      return { ok: true, id: id, rangeKey: rangeKey, bounds: bounds, reason: "Save " + formatSeconds(bounds.startSec) + "–" + formatSeconds(bounds.endSec) + " as pending review. Detector accuracy is unmeasured." };
+    }
+
+    function addEstimate(documentValue, candidate) {
+      if (!candidate || !candidate.ok) throw new TypeError("A completed synchronized estimate is required");
+      var next = clone(documentValue);
+      next.intervals.push({ id: candidate.id, sourceId: next.source.id, original: clone(candidate.bounds), corrected: clone(candidate.bounds), action: "unresolved", comment: "", verifier: "", verifiedAt: "" });
+      return normalizeDocument(next);
+    }
+
     return {
       SCHEMA: SCHEMA,
       VERSION: VERSION,
@@ -7642,6 +7681,8 @@
       resizeInterval: resizeInterval,
       moveInterval: moveInterval,
       addInterval: addInterval,
+      latestEstimate: latestEstimate,
+      addEstimate: addEstimate,
       removeInterval: removeInterval,
       restoreInterval: restoreInterval,
       reviewInterval: reviewInterval,
@@ -7697,6 +7738,9 @@
       // Developer-only rally-boundary reviews are separate from shot labels.
       // Each canonical JSON document is owned by its stable video key.
       rallyReviewsByVideo: {},
+      // Intake receipts survive undo/import so repeat estimates cannot restore
+      // a draft the reviewer deliberately removed from the document.
+      rallyEstimateReceiptsByVideo: {},
       // Evidence visibility is independent from analyzer execution. These
       // preferences survive every live result rerender; unavailable groups keep
       // their remembered value without implying that evidence exists.
@@ -8331,6 +8375,7 @@
       value.settings = Object.assign({}, defaults.settings, copySettings(raw.settings));
       value.sourceProvenanceByVideo = copySourceProvenanceMap(raw.sourceProvenanceByVideo, options);
       value.rallyReviewsByVideo = copyRallyReviewMap(raw.rallyReviewsByVideo);
+      value.rallyEstimateReceiptsByVideo = copyRallyReviewMap(raw.rallyEstimateReceiptsByVideo);
       value.panelOverrides = copyPanelOverrides(raw.panelOverrides);
       value.panelsByVideo = copyPanelVisibilityMap(raw.panelsByVideo);
       value.panelOverridesByVideo = copyPanelOverridesMap(raw.panelOverridesByVideo);
@@ -8562,7 +8607,13 @@
           var rallyReviews = copyRallyReviewMap(current.rallyReviewsByVideo);
           if (action.document && typeof action.document === "object") rallyReviews[rallyKey] = clone(action.document);
           else delete rallyReviews[rallyKey];
-          return initialExtensionState(Object.assign({}, current, { rallyReviewsByVideo: rallyReviews }));
+          var receipts = copyRallyReviewMap(current.rallyEstimateReceiptsByVideo);
+          if (action.estimateReceipt) {
+            receipts[rallyKey] = Object.assign({}, receipts[rallyKey]);
+            receipts[rallyKey][action.estimateReceipt.id] = true;
+            receipts[rallyKey]["range:" + action.estimateReceipt.rangeKey] = true;
+          }
+          return initialExtensionState(Object.assign({}, current, { rallyReviewsByVideo: rallyReviews, rallyEstimateReceiptsByVideo: receipts }));
         }
         case "SET_PANELS": {
           var nextPanels = Object.assign({}, current.panels);
@@ -9290,6 +9341,7 @@
     var videoResizeObserver = null;
     var layoutResizeObserver = null;
     var runtimeController = null;
+    var runtimeGeneration = 0;
     var runtimeView = {
       phase: "idle", message: "Local runtime starting", reason: "", analyzer: "none",
       inference: false, fallbacks: [], capabilities: {}, result: null,
@@ -9416,6 +9468,7 @@
       restoreReviewState();
       var strokesChanged = previousStrokesKey !== runtimeStrokesKey(strokes);
       updateDiagnosticsMarkers();
+      refreshLatestEstimateAction();
       var result = view.result;
       var playerCount = result ? runtimePlayers().filter(function (player) { return player && player.bbox && player.state !== "unknown"; }).length : null;
       var racketEvidence = runtimeRacketEvidence();
@@ -10305,6 +10358,7 @@
     }
 
     function stopRuntime(reason) {
+      runtimeGeneration += 1;
       var controller = runtimeController;
       runtimeController = null;
       publishedRuntimeKey = null;
@@ -10328,11 +10382,15 @@
     function startRuntime() {
       if (runtimeController || !window.BVRuntime || !window.BVRuntime.startIntegratedRuntime) return;
       try {
+        var generation = ++runtimeGeneration;
+        var runtimeVideoKey = activeVideoKey || currentVideoKey();
         var session = window.BVRuntime.startIntegratedRuntime({
           documentRef: document,
           windowRef: window,
           chromeApi: window.chrome,
-          onChange: publishRuntimeView,
+          onChange: function (view) {
+            if (generation === runtimeGeneration && runtimeVideoKey === currentVideoKey()) publishRuntimeView(view);
+          },
           onMediaTime: function (currentMediaTime) {
             if (Number.isFinite(currentMediaTime)) {
               mediaTime = currentMediaTime;
@@ -11305,7 +11363,7 @@
         });
         if (options.history !== false) recordRallyHistory(previous, normalized);
         rallyDocument = normalized;
-        state = window.BVState.reduceExtensionState(state, { type: "SET_RALLY_REVIEW", videoKey: activeVideoKey || currentVideoKey(), document: normalized });
+        state = window.BVState.reduceExtensionState(state, { type: "SET_RALLY_REVIEW", videoKey: activeVideoKey || currentVideoKey(), document: normalized, estimateReceipt: options.estimateReceipt });
         var persisted = persist();
         if (options.notice && !extensionContextInvalidated) rallyNotice = { ok: true, message: options.notice };
         return persisted || !extensionContextInvalidated;
@@ -11333,6 +11391,34 @@
         else showRallyValidationError(rallyNotice && rallyNotice.message);
       } catch (error) {
         showRallyValidationError(error);
+      }
+    }
+    function latestRallyEstimate() {
+      if (!rallyLabelerEnabled() || !state.enabled || runtimeIsStale() || activeVideoKey !== currentVideoKey()) {
+        return { ok: false, reason: "No completed synchronized estimate for this video." };
+      }
+      return rallyApi.latestEstimate(rallyDocument, runtimeView, {
+        videoKey: activeVideoKey,
+        sessionId: runtimeController && runtimeController.sessionId,
+        receipts: state.rallyEstimateReceiptsByVideo && state.rallyEstimateReceiptsByVideo[activeVideoKey]
+      });
+    }
+    function refreshLatestEstimateAction() {
+      var button = root && root.querySelector && root.querySelector("[data-bso-rally-add-estimate]");
+      if (!button) return;
+      var candidate = latestRallyEstimate();
+      button.disabled = !candidate.ok;
+      button.title = candidate.reason;
+      var hint = root.querySelector("[data-bso-rally-estimate-hint]");
+      if (hint) hint.textContent = candidate.reason;
+    }
+    function addLatestRallyEstimate() {
+      var candidate = latestRallyEstimate();
+      if (!candidate.ok) { showRallyValidationError(candidate.reason); return; }
+      var next = rallyApi.addEstimate(rallyDocument, candidate);
+      if (setRallyDocument(next, { estimateReceipt: candidate, notice: "Saved estimate as pending review. Detector accuracy is unmeasured." })) {
+        rallySelectedId = candidate.id;
+        render();
       }
     }
     function freshRallyDocument() {
@@ -12108,6 +12194,13 @@
       body.appendChild(ui.el("div", { className: "bv-rally-source" }, [
         ui.el("div", {}, [ui.el("strong", {}, [rallyDocument.source.label]), ui.el("span", { className: "bv-mono" }, [rallyDocument.source.id + " · " + rallyDocument.source.videoKey])]),
         ui.badge(gate.complete ? "complete" : gate.unresolved.length + " unresolved", gate.complete ? "in" : "warn", false)
+      ]));
+      var estimate = latestRallyEstimate();
+      var estimateButton = ui.button("Add latest estimate", { variant: "secondary", size: "sm", disabled: !estimate.ok, title: estimate.reason, onClick: addLatestRallyEstimate });
+      estimateButton.setAttribute("data-bso-rally-add-estimate", "true");
+      body.appendChild(ui.el("div", { className: "bv-rally-toolbar" }, [
+        estimateButton,
+        ui.el("span", { className: "bv-helper", "data-bso-rally-estimate-hint": "true", role: "status" }, [estimate.reason])
       ]));
       var selectedForToolbar = rallyIntervalById(rallySelectedId);
       var canSetToolbarEdge = Boolean(selectedForToolbar && selectedForToolbar.action !== "removal" && (rallyApi.effectiveBounds(selectedForToolbar) || selectedForToolbar.corrected || selectedForToolbar.original));

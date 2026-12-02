@@ -723,6 +723,44 @@
     return type !== "button" && type !== "submit" && type !== "reset" && type !== "checkbox" && type !== "radio" && type !== "file" && type !== "range" && type !== "color" && type !== "image";
   }
 
+  function latestEstimate(documentValue, view, context) {
+    context = context || {};
+    var unavailable = { ok: false, reason: "No completed synchronized estimate for this video." };
+    if (!documentValue || !view || !context.sessionId || view.sessionId !== context.sessionId || !context.videoKey || documentValue.source.videoKey !== context.videoKey ||
+      view.phase !== "result" || view.inference !== true || view.stale !== false ||
+      !view.analyzer || view.analyzer === "none" || /fixture|probe/i.test(view.analyzer) ||
+      (view.fallbacks || []).length || !view.result || view.result.runtimeIntegrationTest || /fixture|probe/i.test(view.result.kind || "")) return unavailable;
+    // The active rally may already be the next rally. Both bounds must belong
+    // to the completed record carried by this synchronized envelope alone.
+    var record = view.result.rallyEnd;
+    if (!record || record.status !== "completed" || record.state !== "estimated" || record.source !== "estimated" ||
+      record.evidence_state !== "suggested" || !record.rally_id ||
+      !Number.isFinite(record.start_media_time) || !Number.isFinite(record.end_media_time) ||
+      record.start_media_time < 0 || record.start_media_time >= record.end_media_time ||
+      !Number.isFinite(view.currentMediaTime) || record.end_media_time > view.currentMediaTime) return unavailable;
+    var windowBounds = documentValue.source.reviewWindow;
+    if (record.start_media_time < windowBounds.startSec || record.end_media_time > windowBounds.endSec) {
+      return { ok: false, reason: "The completed estimate is outside this review window." };
+    }
+    var bounds = { startSec: roundSeconds(record.start_media_time), endSec: roundSeconds(record.end_media_time) };
+    if (bounds.startSec >= bounds.endSec) return unavailable;
+    var id = documentValue.source.id + ":estimate:" + encodeURIComponent(context.sessionId) + ":" + encodeURIComponent(record.rally_id);
+    var rangeKey = bounds.startSec + ":" + bounds.endSec;
+    var receipts = context.receipts || {};
+    var duplicate = receipts[id] || receipts["range:" + rangeKey] || documentValue.intervals.some(function (item) {
+      return item.id === id || item.original && item.original.startSec === bounds.startSec && item.original.endSec === bounds.endSec;
+    });
+    if (duplicate) return { ok: false, reason: "This estimate is already saved or was removed from review." };
+    return { ok: true, id: id, rangeKey: rangeKey, bounds: bounds, reason: "Save " + formatSeconds(bounds.startSec) + "–" + formatSeconds(bounds.endSec) + " as pending review. Detector accuracy is unmeasured." };
+  }
+
+  function addEstimate(documentValue, candidate) {
+    if (!candidate || !candidate.ok) throw new TypeError("A completed synchronized estimate is required");
+    var next = clone(documentValue);
+    next.intervals.push({ id: candidate.id, sourceId: next.source.id, original: clone(candidate.bounds), corrected: clone(candidate.bounds), action: "unresolved", comment: "", verifier: "", verifiedAt: "" });
+    return normalizeDocument(next);
+  }
+
   return {
     SCHEMA: SCHEMA,
     VERSION: VERSION,
@@ -741,6 +779,8 @@
     resizeInterval: resizeInterval,
     moveInterval: moveInterval,
     addInterval: addInterval,
+    latestEstimate: latestEstimate,
+    addEstimate: addEstimate,
     removeInterval: removeInterval,
     restoreInterval: restoreInterval,
     reviewInterval: reviewInterval,
