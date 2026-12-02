@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { promisify } from "node:util";
@@ -113,7 +113,10 @@ async function listFiles(directory) {
   for (const entry of entries) {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) files.push(...await listFiles(path));
-    else if (entry.isFile()) files.push(relative(dist, path));
+    else if (entry.isFile()) {
+      // Package entries use slashes even when the host filesystem uses backslashes.
+      files.push(relative(dist, path).split(sep).join("/"));
+    }
   }
   return files;
 }
