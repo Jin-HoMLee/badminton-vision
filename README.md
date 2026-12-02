@@ -264,6 +264,9 @@ npm test
 npm run check
 ```
 
+`npm test` discovers tests in `tests/`, `test/`, and `analysis/test/`
+without relying on shell wildcard expansion on Windows.
+
 Load `dist/` from `chrome://extensions` with **Developer mode → Load unpacked**. The action popup is the 360px control center. On a YouTube watch page it sends explicit messages to the sibling content overlay, which provides independent raw inference, optional four-corner court setup, Minimal-first live panels, inline suggestion correction, keyboard-first manual labeling, and the summary/export tab. The same content UI receives runtime capability/result messages through the small seam in `src/runtime.js`.
 
 The canonical analyzer is the bundled local `lightweight-openpose-lite-256-v1`
