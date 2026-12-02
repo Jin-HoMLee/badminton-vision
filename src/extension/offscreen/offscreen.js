@@ -169,7 +169,10 @@ function rallyEndEvidenceFrom(record) {
     state: 'estimated',
     confidence: null,
     reason: 'estimated-from-scene-change-and-player-persistence',
+    start_media_time: record.start_media_time,
     end_media_time: record.end_media_time,
+    status: record.status,
+    evidence_state: record.evidence_state || 'suggested',
     rally_id: record.rally_id,
     source: record.source || 'estimated'
   };

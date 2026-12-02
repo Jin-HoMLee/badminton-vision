@@ -197,6 +197,7 @@
         fallbacks: Array.isArray(resultCapabilities.fallbacks) ? resultCapabilities.fallbacks.slice() : view.fallbacks,
         capabilities: resultCapabilities,
         result: message.result || null,
+        sessionId: message.sessionId,
         currentMediaTime: Number.isFinite(currentMediaTime) ? currentMediaTime : view.currentMediaTime,
         ageSeconds: Number.isFinite(sync.ageSeconds) ? sync.ageSeconds : view.ageSeconds,
         stale: sync.stale == null ? view.stale : Boolean(sync.stale)

@@ -23,6 +23,31 @@ video-local. Review documents are stored in
 This remains behind the developer setting. It is not automatic rally inference
 or a general product rollout.
 
+### Add latest estimate
+
+**Add latest estimate**, above the timeline, explicitly saves the latest
+completed, synchronized current-video estimate as one **pending review** draft.
+It does not start inference, seek the player, change live counts, or approve a
+rally. Detector accuracy remains unmeasured. Enable inference separately to
+receive estimates; the editor remains off by default.
+
+The action reads both original bounds and identity from the same completed
+`rallyEnd` record, even when `rally` already describes the next active rally.
+Unfinished, stale, fallback, fixture, foreign-session and out-of-review-window
+results cannot be added. Unavailable actions explain why beside the button.
+The saved interval uses the existing version-1 JSON format, with immutable
+`original` bounds, the same initial `corrected` bounds, `action: unresolved`,
+and empty review evidence. Use the existing editor to correct, approve or
+remove it; verified export still requires human evidence.
+
+Repeated result identities and identical original ranges cannot duplicate,
+overwrite or restore corrected/removed entries. Video-local intake receipts
+in `bvState.rallyEstimateReceiptsByVideo` survive reload, undo and JSON
+replacement, independently of the review document; undoing intake therefore
+does not make that estimate eligible again. Receipts contain only identity
+and range keys and are not exported. A new review can still add missing rallies
+manually. Draft/verified JSON, summary, CSV and manual shot labels are unchanged.
+
 ## Playback and timeline interaction
 
 The widget uses the content script's existing video discovery, replacement, SPA
@@ -256,5 +281,12 @@ npm run check
 resize invariants, add/remove, controls, completion, and canonical round-trip.
 The content behavior path covers playhead updates, pointer/keyboard/numeric edge
 edits, persistence/reload, developer opt-in, completion, and JSON import/export.
+Its estimate-intake journeys replay committed `bwf-ws-2026` timeline annotations
+through the real offscreen composition with annotation-derived detector seams
+(`tests/support/estimate-replay.mjs`), then exercise content intake, the next
+active rally, repeats, correction, removal, navigation, reload, undo receipts,
+and verified JSON export. The rejection matrix covers incomplete/stale/fallback/
+fixture/foreign-session/out-of-window inputs. These are review-workflow checks,
+not detector measurements; no source video frames are used.
 The dedicated-browser acceptance procedure is in `docs/e2e-smoke.md` under
 **Developer rally-boundary review acceptance**.
