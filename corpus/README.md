@@ -113,10 +113,12 @@ It also pins the provenance chain for the five canonical broadcasts into the
 derived evaluation fixture `test/fixtures/scene-change-evidence.json`, which
 embeds a canonical manifest checksum, the canonical URLs/windows, and the sha256
 of each committed canonical `timelines/<key>.json` and
-`verified/<key>.json`. The committed timeline checksums cover the inherited
-records and captain-verified rally fields. **If you change a
-canonical corpus file, regenerate that fixture;
-for a noncanonical addition or change, update its manifest `sourceChecksums`** -
+`verified/<key>.json`. These checksums use the original file bytes with LF line
+endings. The check accepts a Windows checkout that converts every LF to CRLF;
+mixed line endings and all other byte changes still fail. The committed timeline
+checksums cover the inherited records and captain-verified rally fields.
+**If you change a canonical corpus file, regenerate that fixture; for a
+noncanonical addition or change, update its manifest `sourceChecksums`** -
 otherwise the recorded provenance no longer describes the corpus.
 
 ## Honest limits (carried with the data)

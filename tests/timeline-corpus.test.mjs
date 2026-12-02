@@ -41,7 +41,10 @@ async function readJson(path) {
 }
 
 async function sha256(path) {
-  return createHash("sha256").update(await readFile(path)).digest("hex");
+  // Latin-1 round-trips bytes. Only a uniform checkout conversion to CRLF is ignored.
+  const source = await readFile(path, "latin1");
+  const canonical = /(?<!\r)\n/.test(source) ? source : source.replaceAll("\r\n", "\n");
+  return createHash("sha256").update(canonical, "latin1").digest("hex");
 }
 
 function normalizeSceneChange(record) {
