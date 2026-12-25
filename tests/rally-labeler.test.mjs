@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import model from "../src/rally-labeler.js";
@@ -341,4 +342,43 @@ test("normalization rejects invalid declared review windows without disabling de
 
   const inferred = model.normalizeDocument({ source: { id: "absent-window" }, intervals: [], controls: [] }, { fallbackEndSec: 30 });
   assert.deepEqual(inferred.source.reviewWindow, { startSec: 0, endSec: 30 });
+});
+
+test("verified review rejects every active overlap but permits touching and evidenced removal", () => {
+  const { source, intervals: [first, second] } = fixture();
+  const review = model.normalizeDocument({ source, intervals: [
+    { ...first, action: "approve", ...evidence },
+    { ...second, corrected: { startSec: 112, endSec: 116 }, action: "correction", ...evidence }
+  ] });
+  const gate = model.completion(review);
+  assert.deepEqual(gate.unresolved, []);
+  assert.equal(gate.complete, false);
+  assert.deepEqual(gate.overlaps, [[{ id: first.id, startSec: 110, endSec: 114.5 }, { id: second.id, startSec: 112, endSec: 116 }]]);
+  const touching = model.resizeInterval(review, first.id, "end", 112);
+  assert.equal(model.completion(touching).complete, false, "correction still needs evidence");
+  assert.equal(model.completion(model.reviewInterval(touching, first.id, { action: "correction", ...evidence })).complete, true);
+  assert.equal(model.completion(model.removeInterval(review, second.id, evidence)).complete, true);
+
+  const nested = model.normalizeDocument({ source, intervals: [
+    { ...first, original: { startSec: 110, endSec: 116 } },
+    { ...second, original: { startSec: 112, endSec: 113 } },
+    { id: "rally-003", original: { startSec: 113, endSec: 114 } },
+    { id: "rally-004", original: { startSec: 113, endSec: 114 } }
+  ] });
+  assert.deepEqual(model.completion(nested).overlaps.map(pair => pair.map(item => item.id)), [
+    [first.id, second.id], [first.id, "rally-003"], [first.id, "rally-004"], ["rally-003", "rally-004"]
+  ], "original bounds include non-adjacent containment and identical pairs, not touching endpoints");
+});
+
+test("verified review overlap check excludes the three published bwf-md-2018 removals", async () => {
+  const ledger = JSON.parse(await readFile(new URL("../corpus/rally-review.json", import.meta.url), "utf8"));
+  const { broadcast, url, evidence } = ledger.broadcasts.find(row => row.broadcast === "bwf-md-2018");
+  for (const suffixes of [["004", "005"], ["007", "008"], ["010", "011"]]) {
+    const intervals = suffixes.map(suffix => evidence.find(row => row.id === `${broadcast}:rally-${suffix}`));
+    const review = model.normalizeDocument({ source: { id: broadcast, videoUrl: url, reviewWindow: { start: 0, end: 3600 } }, intervals });
+    assert.equal(model.completion(review).complete, true);
+    assert.equal(model.completion(review).activeIntervalCount, 1);
+    review.intervals[0].action = "correction";
+    assert.equal(model.completion(review).complete, false, "retaining the removed proposal would overlap");
+  }
 });

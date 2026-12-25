@@ -549,7 +549,20 @@
         if (missing.length) unresolved.push(interval.id + ":" + missing.join(", "));
       }
     });
-    var activeCount = document.intervals.filter(function (interval) { return Boolean(effectiveBounds(interval)); }).length;
+    var active = [];
+    document.intervals.forEach(function (interval) {
+      var bounds = effectiveBounds(interval);
+      if (bounds) active.push({ id: interval.id, startSec: bounds.startSec, endSec: bounds.endSec });
+    });
+    var activeCount = active.length;
+    var overlaps = [];
+    active.sort(function (a, b) { return a.startSec - b.startSec; });
+    active.forEach(function (left, index) {
+      // A containing rally can overlap several mutually disjoint later rallies.
+      for (var i = index + 1; i < activeCount && active[i].startSec < left.endSec; i++) {
+        overlaps.push([left, active[i]]);
+      }
+    });
     // A fresh empty review needs an explicit no-rally confirmation. An
     // expected non-badminton case is a different validation path and must not
     // acquire a phantom empty-set requirement merely because it has no rally
@@ -569,7 +582,8 @@
       }
     });
     return {
-      complete: unresolved.length === 0 && contradictions.length === 0,
+      complete: unresolved.length === 0 && contradictions.length === 0 && overlaps.length === 0,
+      overlaps: overlaps,
       unresolved: unresolved,
       contradictions: contradictions,
       intervalCount: document.intervals.length,

@@ -253,7 +253,14 @@ available while work remains. **Export verified JSON** is disabled until every
 interval and supplied validation case has an action/state plus required
 verifier/date evidence (approval comments are optional; correction/removal
 comments remain required), and until no confirmed empty/inactive case
-contradicts an active interval.
+contradicts an active interval. Active rallies in the same review must also
+share no time. The check uses corrected bounds when present, otherwise the
+original bounds. Nested and identical ranges conflict; touching endpoints do
+not. Each overlapping pair lists both IDs and times. Select either to focus
+its editor without seeking. Correct a boundary or mark a false positive with
+the required evidence. Removals stay in JSON but do not count as overlaps.
+Draft import, editing, undo/redo and draft export remain available; the check
+never merges or deletes records.
 
 If a browser extension reload invalidates the content context during a save,
 the widget keeps the in-page evidence visible and reports an actionable
