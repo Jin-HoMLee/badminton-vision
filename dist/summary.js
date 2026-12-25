@@ -65,8 +65,8 @@
     if (!raw.settings || raw.settings.rallyLabelerEnabled !== true) return null;
     var api = window.BVRallyLabeler;
     var model = { count: 0, rows: [], reason: "Open Match summary from the matching video." };
-    if (!videoKey || !matchesVideo(raw, videoKey)) return model;
-    var saved = raw.rallyReviewsByVideo && raw.rallyReviewsByVideo[videoKey];
+    if (!videoKey || !videoKey.startsWith("youtube:") || !(raw.videoKey || raw.videoUrl) || !matchesVideo(raw, videoKey)) return model;
+    var saved = window.BVState.rallyReviewForVideo(raw, videoKey);
     if (!saved) {
       model.reason = "No saved review for this video.";
       return model;
@@ -84,10 +84,17 @@
     model.range = doc.source.reviewWindow;
     model.complete = status.complete;
     model.pending = status.unresolved.length;
-    if (status.overlaps.length || status.contradictions.length) {
-      model.reason = status.overlaps.length ? "Resolve overlapping rallies before export." : "Resolve conflicting review controls before export.";
-      return model;
+    var blockers = [];
+    if (status.overlaps.length) blockers.push("Resolve overlapping rallies.");
+    if (status.contradictions.length) blockers.push("Resolve conflicting review controls.");
+    if (status.unresolved.length) {
+      var missingEvidence = doc.intervals.filter(function (item) { return item.action !== "unresolved" && !api.completeMetadata(item); }).length +
+        doc.controls.filter(function (item) { return item.state !== "unresolved" && !api.completeMetadata(item); }).length;
+      if (status.unresolved.length > missingEvidence) blockers.push("Finish unresolved decisions.");
+      if (missingEvidence) blockers.push("Supply missing review evidence.");
     }
+    model.reason = blockers.join(" ");
+    if (status.overlaps.length || status.contradictions.length) return model;
     var total = 0;
     var longest = 0;
     doc.intervals.forEach(function (item) {
@@ -104,7 +111,11 @@
       model.count++;
     });
     if (model.count) model.totals = { total: total, mean: Math.round(total / model.count), longest: longest };
-    model.reason = !status.complete ? "Finish the review before export." : !model.rows.length ? "No retained intervals. This does not mean there was no play." : "";
+    if (status.complete && !model.rows.length) model.reason = "No rallies retained. This does not mean there was no play.";
+    // CSV quoting preserves delimiters but cannot force spreadsheet readers to treat IDs as text.
+    if (model.rows.some(function (row) { return /^[\s\p{Cc}\p{Cf}]*[=+@-]/u.test(row.rally_id.normalize("NFKC")); })) {
+      model.reason = "A rally ID looks like a spreadsheet formula. Use a safe ID before exporting Reviewed rows.";
+    }
     return model;
   }
   function matchesVideo(record, key) {

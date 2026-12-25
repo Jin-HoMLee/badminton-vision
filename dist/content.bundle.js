@@ -2684,7 +2684,7 @@
 
     function escapeCsv(value) {
       var text = value == null ? "" : String(value);
-      return /[",\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+      return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
     }
 
     function toCsv(rows, fields) {
