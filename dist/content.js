@@ -2398,7 +2398,7 @@
     if (!rallyDocument) return;
     var gate = rallyApi.completion(rallyDocument);
     if (verifiedOnly && !gate.complete) {
-      rallyNotice = { ok: false, message: "Verified export is blocked until every interval and control is resolved without contradiction." };
+      rallyNotice = { ok: false, message: "Verified export is blocked until every interval and control is resolved without contradiction or overlapping rallies." };
       render();
       return;
     }
@@ -2923,7 +2923,7 @@
     render();
     setTimeout(function () {
       var selector = entry.type === "interval"
-        ? '[data-bso-rally-editor="' + entry.id + '"]'
+        ? "[data-bso-rally-editor]"
         : '[data-bso-rally-control="' + entry.id + '"]';
       var target = root && root.querySelector(selector);
       var input = target && target.querySelector("[data-bso-rally-comment]");
@@ -2981,7 +2981,7 @@
     var gate = rallyApi.completion(rallyDocument);
     body.appendChild(ui.el("div", { className: "bv-rally-source" }, [
       ui.el("div", {}, [ui.el("strong", {}, [rallyDocument.source.label]), ui.el("span", { className: "bv-mono" }, [rallyDocument.source.id + " · " + rallyDocument.source.videoKey])]),
-      ui.badge(gate.complete ? "complete" : gate.unresolved.length + " unresolved", gate.complete ? "in" : "warn", false)
+      ui.badge(gate.complete ? "complete" : gate.overlaps.length ? "Overlapping rallies" : gate.unresolved.length + " unresolved", gate.complete ? "in" : "warn", false)
     ]));
     var estimate = latestRallyEstimate();
     var estimateButton = ui.button("Add latest estimate", { variant: "secondary", size: "sm", disabled: !estimate.ok, title: estimate.reason, onClick: addLatestRallyEstimate });
@@ -3042,10 +3042,22 @@
         return ui.el("li", {}, [link]);
       }))
       : null;
+    var blockers = [];
+    if (gate.unresolved.length) blockers.push(gate.unresolved.length + " unresolved evidence item(s)");
+    if (gate.contradictions.length) blockers.push(gate.contradictions.length + " contradiction(s)");
+    if (gate.overlaps.length) blockers.push(gate.overlaps.length === 1 ? "1 overlapping pair" : gate.overlaps.length + " overlapping pairs");
     var completionCopy = [
       ui.el("strong", {}, [gate.complete ? "Review complete" : "Completion blocked"]),
-      ui.el("p", { className: "bv-helper", "data-bso-unresolved-count": String(gate.unresolved.length) }, [gate.complete ? "All intervals and validation cases have required evidence." : gate.unresolved.length + " unresolved evidence item(s)" + (gate.contradictions.length ? " · " + gate.contradictions.length + " contradiction(s)" : "") + ". Select an item below to focus its evidence."])
+      ui.el("p", { className: "bv-helper", "data-bso-unresolved-count": String(gate.unresolved.length) }, [gate.complete ? "All intervals and validation cases have required evidence." : blockers.join(" · ") + ". Select an item below to focus its evidence."])
     ];
+    gate.overlaps.forEach(function (pair) {
+      completionCopy.push(ui.el("div", { className: "bv-rally-overlap", role: "group", "aria-label": "Overlapping rallies" }, pair.map(function (item) {
+        var text = item.id + " · " + rallyApi.formatSeconds(item.startSec) + "–" + rallyApi.formatSeconds(item.endSec);
+        var link = ui.button(text, { variant: "ghost", size: "sm", full: true, ariaLabel: "Focus " + text, onClick: function () { focusRallyUnresolved({ type: "interval", id: item.id }); } });
+        link.className += " bv-rally-unresolved-link";
+        return link;
+      })));
+    });
     if (unresolvedList) completionCopy.push(unresolvedList);
     body.appendChild(ui.el("div", { className: "bv-rally-completion", "data-bso-rally-complete": String(gate.complete) }, [
       ui.el("div", {}, completionCopy),

@@ -1,3 +1,4 @@
+import rallyModel from "../src/rally-labeler.js";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
@@ -3791,4 +3792,69 @@ test("estimate intake rejects unsafe evidence and retains receipts across undo",
   const state = active.storageWrites.filter(x => x.bvState).at(-1).bvState;
   assert.equal(state.rallyReviewsByVideo[videoKey].intervals.length, 0);
   assert.ok(Object.keys(state.rallyEstimateReceiptsByVideo[videoKey]).length > 0);
+});
+
+test("verified review blocks overlapping drafts after import and undo, with non-seeking focus for either rally", async () => {
+  const videoKey = "youtube:real-match";
+  const review = rallyModel.normalizeDocument({
+    source: { id: "match", videoKey, videoUrl: "https://www.youtube.com/watch?v=real-match", reviewWindow: { startSec: 100, endSec: 220 } },
+    intervals: [[110, 114.5], [112, 116]].map(([startSec, endSec]) => ({
+      original: { startSec, endSec }, action: "approve", verifier: "reviewer", verifiedAt: "2026-09-20"
+    }))
+  });
+  const session = await createSession({ storedState: { videoKey, settings: { rallyLabelerEnabled: true }, rallyReviewsByVideo: { [videoKey]: review } } });
+  session.flushStorage();
+  const panel = () => session.overlayRoot().querySelector('[data-bso-panel="rallyLabeler"]');
+  const verified = () => buttonWithText(panel(), "Export verified JSON");
+  const click = node => node.dispatchEvent({ type: "click" });
+  const exported = () => session.context.__BV_CONTENT_SINGLETON_V1__.lastRallyExportJson;
+  assert.equal(verified().disabled, true);
+  click(verified());
+  assert.ok(!exported());
+  click(buttonWithText(panel(), "Export draft JSON"));
+  const draft = exported();
+  assert.equal(JSON.parse(draft).intervals.length, 2);
+  click(buttonWithText(panel(), "Import review JSON"));
+  const input = session.documentRef.querySelector("[data-bso-rally-import-input]");
+  input.files = [{ name: "match.rally-review.json", text: async () => draft }];
+  input.dispatchEvent({ type: "change", target: input });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(session.context.BVRallyLabeler.serialize(session.storageWrites.at(-1).bvState.rallyReviewsByVideo[videoKey]), draft);
+  assert.equal(verified().disabled, true);
+  const time = session.video.currentTime;
+  for (const [id, range] of [["match:rally-001", "1:50.000–1:54.500"], ["match:rally-002", "1:52.000–1:56.000"]]) {
+    click(buttonWithText(panel().querySelector(".bv-rally-overlap"), `${id} · ${range}`));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const editor = panel().querySelector(`[data-bso-rally-editor="${id}"]`);
+    assert.equal(editor.querySelector("[data-bso-rally-comment]").focused, true);
+    assert.equal(session.video.currentTime, time);
+  }
+  const start = panel().querySelector("[data-bso-rally-start-input]");
+  start.value = "114.5";
+  start.dispatchEvent({ type: "change", target: start });
+  assert.equal(verified().disabled, true, "a touching correction needs evidence");
+  panel().querySelector("[data-bso-rally-comment]").value = "Next serve starts at the previous end.";
+  panel().querySelector("[data-bso-rally-verifier]").value = "reviewer";
+  click(buttonWithText(panel(), "Save correction"));
+  assert.equal(Boolean(verified().disabled), false);
+  click(verified());
+  const corrected = JSON.parse(exported()).intervals[1];
+  assert.equal(corrected.original.startSec, 112);
+  assert.equal(corrected.corrected.startSec, 114.5);
+  click(panel().querySelector("[data-bso-rally-undo]"));
+  click(panel().querySelector("[data-bso-rally-undo]"));
+  assert.ok(panel().querySelector(".bv-rally-overlap"));
+  const remove = () => click(buttonWithText(panel(), "Remove false positive"));
+  remove();
+  assert.equal(verified().disabled, true, "removal without a comment is not evidence");
+  panel().querySelector("[data-bso-rally-comment]").value = "Duplicate proposal for the same rally.";
+  remove();
+  assert.equal(Boolean(verified().disabled), false);
+  click(verified());
+  assert.deepEqual(JSON.parse(exported()).intervals.map(row => row.action), ["approve", "removal"]);
+  click(panel().querySelector("[data-bso-rally-undo]"));
+  assert.equal(verified().disabled, true);
+  assert.ok(panel().querySelector(".bv-rally-overlap"));
+  click(panel().querySelector("[data-bso-rally-redo]"));
+  assert.equal(Boolean(verified().disabled), false);
 });
