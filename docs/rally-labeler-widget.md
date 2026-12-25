@@ -46,7 +46,9 @@ in `bvState.rallyEstimateReceiptsByVideo` survive reload, undo and JSON
 replacement, independently of the review document; undoing intake therefore
 does not make that estimate eligible again. Receipts contain only identity
 and range keys and are not exported. A new review can still add missing rallies
-manually. Draft/verified JSON, summary, CSV and manual shot labels are unchanged.
+manually. A pending estimate makes previously complete totals provisional and
+blocks Reviewed CSV until the review is complete again. Draft and verified JSON
+rules, ranked exports, Shots CSV and manual shot labels are unchanged.
 
 ## Playback and timeline interaction
 
@@ -276,10 +278,39 @@ The review store and JSON contain timestamps and text evidence only. The widget
 never stores or exports video, audio, image data, decoded frames, or model
 output.
 
+## Match summary and Rallies CSV
+
+Open Match summary from the video. With **Rally boundary review** on under
+**Settings → Developer tools**, **Reviewed rallies** follows Manual labels.
+The editor range can span the whole video; only retained, saved decisions
+count. Zero retained intervals does not mean there was no play. While review
+is unfinished, provisional totals count only resolved, fully evidenced active
+intervals. Overlaps or contradictory controls suppress those totals.
+
+**Rallies CSV** shows the selected source and downloadable row count. Reviewed
+is the default with review on. The review must pass the same completion check
+as verified JSON and retain at least one rally. The list and CSV use corrected
+times in chronological order, including additions but not removals. Each
+`badminton-vision-rallies.csv` row fills only `rally_id`, `start_sec` and
+`end_sec` (milliseconds shown as decimal seconds). The other five fields stay
+empty; comments and reviewer details stay out. The summary rounds each duration
+from millisecond endpoints and rounds the average to the nearest millisecond.
+If a retained ID looks like a spreadsheet formula, the summary still shows the
+saved rows but disables Reviewed CSV. Correct the ID in the source JSON before
+importing it again. The extension does not rewrite IDs.
+
+Choose Ranked explicitly when rankings exist. It keeps all ranked rows, not
+just the five displayed highlights, and still needs ten completed inputs.
+Ranked (demo) identifies the fixture. With review off (the default), only Ranked
+is available. Neither source downloads just headers. After changing video,
+open a fresh summary from that video. If data changes during a download request,
+check the refreshed source and count before clicking again. Shots CSV and the
+editor's draft and verified JSON exports remain separate.
+
 ## Test gates
 
 ```sh
-node --test tests/rally-labeler.test.mjs
+node --test tests/rally-labeler.test.mjs tests/summary-rallies.test.mjs
 node --test tests/live-onboarding.test.mjs
 npm run check
 ```
