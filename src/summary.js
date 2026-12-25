@@ -61,7 +61,86 @@
       empty: total === 0
     };
   }
-  window.BVSummary = Object.freeze({ manualSummaryViewModel: manualSummaryViewModel });
+  function reviewedRallies(raw, videoKey) {
+    if (!raw.settings || raw.settings.rallyLabelerEnabled !== true) return null;
+    var api = window.BVRallyLabeler;
+    var model = { count: 0, rows: [], reason: "Open Match summary from the matching video." };
+    if (!videoKey || !matchesVideo(raw, videoKey)) return model;
+    var saved = raw.rallyReviewsByVideo && raw.rallyReviewsByVideo[videoKey];
+    if (!saved) {
+      model.reason = "No saved review for this video.";
+      return model;
+    }
+    var doc;
+    try {
+      // Do not supply a fallback key: normalization would grant an unbound draft this video's identity.
+      doc = api.normalizeDocument(saved);
+    } catch (error) {
+      model.reason = "Check the saved review in Rally boundary review.";
+      return model;
+    }
+    if (!doc.source.videoKey || !matchesVideo(doc.source, videoKey)) return model;
+    var status = api.completion(doc);
+    model.range = doc.source.reviewWindow;
+    model.complete = status.complete;
+    model.pending = status.unresolved.length;
+    if (status.overlaps.length || status.contradictions.length) {
+      model.reason = status.overlaps.length ? "Resolve overlapping rallies before export." : "Resolve conflicting review controls before export.";
+      return model;
+    }
+    var total = 0;
+    var longest = 0;
+    doc.intervals.forEach(function (item) {
+      if (item.action === "unresolved" || !api.completeMetadata(item)) return;
+      var bounds = api.effectiveBounds(item);
+      if (!bounds) return;
+      var duration = Math.round(bounds.endSec * 1000) - Math.round(bounds.startSec * 1000);
+      total += duration;
+      longest = Math.max(longest, duration);
+      if (status.complete) model.rows.push({
+        rally_id: item.id, start_sec: bounds.startSec.toFixed(3), end_sec: bounds.endSec.toFixed(3),
+        action: item.action, duration: duration
+      });
+      model.count++;
+    });
+    if (model.count) model.totals = { total: total, mean: Math.round(total / model.count), longest: longest };
+    model.reason = !status.complete ? "Finish the review before export." : !model.rows.length ? "No retained intervals. This does not mean there was no play." : "";
+    return model;
+  }
+  function matchesVideo(record, key) {
+    return (!record.videoKey || record.videoKey === key) && (!record.videoUrl || window.BVState.videoKeyForUrl(record.videoUrl) === key);
+  }
+  function seconds(ms) { return (ms / 1000).toFixed(3); }
+  function reviewedBlock(model) {
+    if (!model) return null;
+    var time = window.BVRallyLabeler.formatSeconds;
+    var meta = openingKey || "Video unavailable";
+    if (model.range) meta += " · Editor range " + time(model.range.startSec) + " – " + time(model.range.endSec);
+    var details = [];
+    if (model.reason) details.push(ui.el("p", { role: "status" }, [
+      model.pending ? model.pending + " pending · " : "", model.reason
+    ]));
+    if (model.totals) {
+      details.push(ui.el("p", {}, [model.complete ? "Only saved, reviewed rallies count, not all play in the editor range." : "Provisional totals · Only checked and retained rallies so far."]));
+      details.push(ui.el("div", { className: "bv-reviewed-stats" }, [
+        ui.stat("Kept", String(model.count)), ui.stat("Total duration", seconds(model.totals.total), "s"),
+        ui.stat("Average", seconds(model.totals.mean), "s"), ui.stat("Longest", seconds(model.totals.longest), "s")
+      ]));
+    }
+    if (model.rows.length) {
+      var actions = { approve: "Approved", correction: "Corrected", addition: "Added" };
+      var labels = ["Rally", "Start", "End", "Duration", "Review"];
+      details.push(ui.el("table", { "aria-label": "Reviewed rallies" }, [
+        ui.el("thead", {}, [ui.el("tr", {}, labels.map(function (label) { return ui.el("th", { scope: "col" }, [label]); }))]),
+        ui.el("tbody", {}, model.rows.map(function (row) {
+          var cells = [row.rally_id, time(row.start_sec), time(row.end_sec), seconds(row.duration) + " s", actions[row.action]];
+          return ui.el("tr", {}, cells.map(function (cell, index) { return ui.el("td", { "data-label": labels[index] }, [cell]); }));
+        }))
+      ]));
+    }
+    return block("Reviewed rallies", meta, ui.el("div", { className: "bv-reviewed" }, details));
+  }
+  window.BVSummary = Object.freeze({ reviewedRallies: reviewedRallies, manualSummaryViewModel: manualSummaryViewModel });
   if (!app) return;
   function copyTimestamp(rally) {
     var text = formatTime(rally.startSec);
@@ -163,6 +242,53 @@
       body
     ]);
   }
+  var from = new URLSearchParams(window.location.search).get("from");
+  var openingKey = /^https?:\/\//i.test(from) ? window.BVState.videoKeyForUrl(from) : null;
+  var review = null;
+  var source = "ranked";
+  var revision = 0;
+  var readError = false;
+
+  function rallyExport() {
+    var demo = fixtureRuntime();
+    var rankings = rallyRows();
+    var reviewed = source === "reviewed";
+    var rows = reviewed ? review.rows : rankings;
+    var label = reviewed ? "Reviewed" : demo ? "Ranked (demo)" : "Ranked";
+    var reason = reviewed ? review.reason : !rows.length ? "Rankings need at least ten completed rallies." : "";
+    if (!reviewed && openingKey && (!matchesVideo(storedState, openingKey) ||
+        !matchesVideo(runtimeStatus || {}, openingKey) || !matchesVideo(runtimeResult() || {}, openingKey))) {
+      reason = "Open Match summary from the matching video.";
+    }
+    if (readError) reason = "Could not read local data. Reload Match summary.";
+    return { reviewEnabled: Boolean(review), label: label, rows: reason ? [] : rows, reason: reason, hasRankings: rankings.length > 0 };
+  }
+  function rallyControls() {
+    var offer = rallyExport();
+    var version = revision;
+    var picker = null;
+    if (review && (offer.hasRankings || source === "ranked")) {
+      picker = ui.segmented([{ value: "reviewed", label: "Reviewed" }, { value: "ranked", label: fixtureRuntime() ? "Ranked (demo)" : "Ranked" }], source, function (next) {
+        if (version !== revision || next === source) return;
+        source = next;
+        revision++;
+        render();
+      });
+      picker.setAttribute("aria-label", "Rallies CSV source");
+    }
+    var button = ui.button("Rallies CSV", { variant: "primary", icon: "download", disabled: !offer.rows.length, onClick: function () {
+      if (version !== revision || !offer.rows.length) return;
+      readStorage(function () {
+        var latest = rallyExport();
+        if (!latest.rows.length || JSON.stringify(latest) !== JSON.stringify(offer)) return;
+        download("badminton-vision-rallies.csv", window.BVAnalysis.toRalliesCsv(latest.rows));
+      });
+    } });
+    button.setAttribute("aria-describedby", "rally-export-status");
+    return ui.el("div", { className: "bv-rally-export" }, [picker, button,
+      ui.el("div", { id: "rally-export-status", role: "status" }, [offer.label + " · " + offer.rows.length + (offer.rows.length === 1 ? " row" : " rows"), offer.reason ? " · " + offer.reason : ""])
+    ]);
+  }
   function render() {
     var result = runtimeResult();
     var diagnostic = fixtureRuntime();
@@ -175,7 +301,7 @@
       ]),
       ui.el("div", { className: "bv-summary-actions" }, [
         ui.button("Shots CSV", { icon: "download", onClick: function () { download("badminton-vision-shots.csv", window.BVAnalysis.toShotsCsv(shotRows(), { includeManualMetadata: true })); } }),
-        ui.button("Rallies CSV", { variant: "primary", icon: "download", onClick: function () { download("badminton-vision-rallies.csv", window.BVAnalysis.toRalliesCsv(rallyRows())); } })
+        rallyControls()
       ])
     ]);
     var runtimeNotice = runtimeStatus && runtimeStatus.phase === "fallback"
@@ -200,25 +326,33 @@
     var visibleCount = function (predicate) { return visibleLandings.filter(predicate).length; };
     var map = ui.el("div", { className: "bv-map-layout" }, [ui.el("div", {}, [ui.courtDiagram({ renderWidth: 190, labels: true, landings: visibleLandings, colorBy: mapMode, ariaLabel: "Court landing map" })]), ui.el("div", { className: "bv-map-copy" }, [ui.segmented([{ value: "call", label: "By line call" }, { value: "player", label: "By player" }, { value: "pro", label: "Compare to pro", disabled: true }], mapMode, function (value) { mapMode = value; render(); }), ui.el("p", {}, [diagnostic ? "One dot per shot: the point on the court where the shuttle came down, for every rally in this match. Dots are projected through the court seed onto the canonical 13.40 × 6.10 m court, so they are comparable across camera angles and across videos." : "No accepted landing evidence is available from the local runtime. The bounded shuttle candidate is not a line call or landing claim."]), mapMode === "player" ? ui.legend([{ color: "var(--player-a)", label: "Player A hit it", value: visibleCount(function (point) { return point.side === "a"; }) }, { color: "var(--player-b)", label: "Player B hit it", value: visibleCount(function (point) { return point.side === "b"; }) }]) : ui.legend([{ color: "var(--signal-in)", label: "Landed in", value: visibleCount(function (point) { return point.call === "IN"; }) }, { color: "var(--signal-out)", label: "Landed out", value: visibleCount(function (point) { return point.call === "OUT"; }) }, { color: "var(--signal-unknown)", label: "Not located", value: visibleCount(function (point) { return point.call === "UNKNOWN"; }), dashed: true }]), ui.el("p", { className: "bv-disclaimer" }, [diagnostic ? "A 40 mm line belongs to the area it bounds (BWF Law 1.3), so a shuttle touching the line reads IN. Shots the shuttle tracker could not locate stay dashed and are excluded from the counts above." : "A 40 mm line belongs to the area it bounds (BWF Law 1.3), but this runtime has no accepted landing or line-call evidence."])])]);
     var landingMap = block("Fixture/demo landing probe (not manual statistics)", located + " of " + visibleLandings.length + " shots located · " + (visibleLandings.length - located) + " unknown", map);
-    app.replaceChildren(ui.el("div", { className: "bv-summary-inner" }, [header, runtimeNotice, manualDatasetBlock(manualSummary), overview, mixes, topRallies, landingMap]));
+    app.replaceChildren(ui.el("div", { className: "bv-summary-inner" }, [header, runtimeNotice, manualDatasetBlock(manualSummary), reviewedBlock(review), overview, mixes, topRallies, landingMap]));
   }
-  render();
-  if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+  function readStorage(onCurrent) {
+    var version = onCurrent ? revision : ++revision;
     chrome.storage.local.get(["bvState", "bvRuntimeStatus"], function (result) {
-      if (result && result.bvState) {
-        storedManualSource = result.bvState;
-        storedState = window.BVState ? window.BVState.initialExtensionState(result.bvState) : result.bvState;
-      }
-      if (result && result.bvRuntimeStatus) runtimeStatus = result.bvRuntimeStatus;
+      if (version !== revision) return;
+      revision++;
+      readError = Boolean(chrome.runtime && chrome.runtime.lastError) || !result;
+      var raw = !readError && result.bvState || {};
+      var next = reviewedRallies(raw, openingKey);
+      if (Boolean(next) !== Boolean(review)) source = next ? "reviewed" : "ranked";
+      review = next;
+      // The general state normalizer clones every review. Keep that map out of the manual projection.
+      storedManualSource = {};
+      Object.keys(raw).forEach(function (key) {
+        if (key !== "rallyReviewsByVideo" && key !== "rallyEstimateReceiptsByVideo") storedManualSource[key] = raw[key];
+      });
+      storedState = window.BVState.initialExtensionState(storedManualSource);
+      runtimeStatus = !readError && result.bvRuntimeStatus || null;
       render();
-    });
-    if (chrome.storage.onChanged && chrome.storage.onChanged.addListener) chrome.storage.onChanged.addListener(function (changes) {
-      if (changes.bvState && changes.bvState.newValue) {
-        storedManualSource = changes.bvState.newValue;
-        storedState = window.BVState ? window.BVState.initialExtensionState(changes.bvState.newValue) : changes.bvState.newValue;
-      }
-      if (changes.bvRuntimeStatus && changes.bvRuntimeStatus.newValue) runtimeStatus = changes.bvRuntimeStatus.newValue;
-      render();
+      if (onCurrent && !readError) onCurrent();
     });
   }
+  if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+    if (chrome.storage.onChanged && chrome.storage.onChanged.addListener) chrome.storage.onChanged.addListener(function (changes, area) {
+      if ((!area || area === "local") && (changes.bvState || changes.bvRuntimeStatus)) readStorage();
+    });
+    readStorage();
+  } else render();
 })();

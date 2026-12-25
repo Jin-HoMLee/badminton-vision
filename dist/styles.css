@@ -395,7 +395,34 @@ button:focus-visible, [tabindex]:focus-visible { outline: none; box-shadow: var(
 .bv-summary-header { display: flex; align-items: center; gap: var(--sp-5); }
 .bv-summary-heading h1 { margin: 0; font: var(--type-h1); color: var(--text-primary); }
 .bv-summary-heading p { margin: var(--sp-1) 0 0; font: var(--type-body-sm); color: var(--text-faint); }
-.bv-summary-actions { display: flex; gap: var(--sp-4); margin-left: auto; }
+.bv-summary-actions { display: flex; align-items: flex-start; gap: var(--sp-4); margin-left: auto; }
+.bv-summary-actions .bv-button { flex-shrink: 0; }
+.bv-summary-heading, .bv-block-heading { overflow-wrap: anywhere; }
+.bv-rally-export { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-3); max-width: 390px; }
+#rally-export-status { flex-basis: 100%; text-align: right; font: var(--type-body-sm); color: var(--text-body); }
+.bv-reviewed { font: var(--type-body-sm); color: var(--text-body); }
+.bv-reviewed p { margin: 0 0 var(--sp-4); }
+.bv-reviewed-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--sp-5); }
+.bv-reviewed table { width: 100%; margin-top: var(--sp-6); border-collapse: collapse; font: var(--type-mono); }
+.bv-reviewed th, .bv-reviewed td { text-align: left; padding: var(--sp-3) 0; overflow-wrap: anywhere; }
+.bv-reviewed th { font: var(--type-ui-sm); color: var(--text-faint); }
+.bv-reviewed tr { border-bottom: 1px solid var(--border-hairline); }
+@media (max-width: 900px) {
+  .bv-rally-export { margin-left: auto; }
+}
+@media (max-width: 600px) {
+  .bv-rally-export { width: 100%; max-width: none; justify-content: flex-start; }
+  .bv-rally-export .bv-segmented { width: 100%; }
+  .bv-rally-export .bv-segmented button { flex: 1; }
+  #rally-export-status { text-align: left; }
+  .bv-summary .bv-block-heading { flex-wrap: wrap; gap: var(--sp-2); }
+  .bv-reviewed-stats { grid-template-columns: repeat(2, 1fr); }
+  .bv-reviewed thead { display: none; }
+  .bv-reviewed table, .bv-reviewed tbody, .bv-reviewed tr { display: block; }
+  .bv-reviewed tr { padding: var(--sp-3) 0; }
+  .bv-reviewed td { display: flex; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-1) 0; }
+  .bv-reviewed td::before { content: attr(data-label); font: var(--type-ui-sm); color: var(--text-faint); }
+}
 .bv-block { padding: var(--sp-6); border: 1px solid var(--border-hairline); border-radius: var(--radius-lg); background: var(--surface-panel-solid); }
 .bv-block-heading { display: flex; align-items: baseline; gap: var(--sp-4); margin-bottom: var(--sp-6); }
 .bv-block-heading h2 { margin: 0; font: var(--type-h3); color: var(--text-primary); }
