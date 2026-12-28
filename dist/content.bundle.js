@@ -2748,10 +2748,11 @@
       if (/^\d+(?:\.\d+)?$/.test(text)) return Number(text);
       var parts = text.split(":");
       if (parts.length === 2 || parts.length === 3) {
+        var elapsedMinutes = parts.length === 2;
         var seconds = Number(parts.pop());
         var minutes = Number(parts.pop());
         var hours = parts.length ? Number(parts.pop()) : 0;
-        if (isFinite(hours) && isFinite(minutes) && isFinite(seconds) && hours >= 0 && minutes >= 0 && seconds >= 0 && minutes < 60 && seconds < 60) return hours * 3600 + minutes * 60 + seconds;
+        if (isFinite(hours) && isFinite(minutes) && isFinite(seconds) && hours >= 0 && minutes >= 0 && seconds >= 0 && (elapsedMinutes || minutes < 60) && seconds < 60) return hours * 3600 + minutes * 60 + seconds;
       }
       return null;
     }
@@ -2806,8 +2807,10 @@
       seen.push(value);
       // Check each enclosing identity before a child can override it, including
       // the bucket key even when the record repeats the selected URL.
-      if (scope && !scope(value)) return;
-      var identity = identityFrom(value, inheritedIdentity);
+      var stateRoot = scope && !inheritedManual;
+      var matches = !scope || scope(value);
+      if (!matches && !stateRoot) return;
+      var identity = matches ? identityFrom(value, inheritedIdentity) : {};
       var manualContainers = ["manualLabels", "manual_labels", "manualRecords", "manual_records", "manualLabelRecords", "manual_label_records", "labelRecords", "label_records", "manualLabelsByVideo", "manual_labels_by_video", "labelsByVideo", "labels_by_video", "labelsByVideoId", "labels_by_video_id", "manualByVideo", "manual_by_video", "byVideo", "by_video"];
       var foundContainer = false;
       function collectBuckets(map) {
@@ -2816,11 +2819,18 @@
           collectManualCandidates(map[key], identityFrom({ videoKey: key }, identity), true, output, seen, scope);
         });
       }
+      if (stateRoot) {
+        // Match the state reader's fallback order even when the current map is
+        // empty. The active identity owns the flat projection, not every bucket.
+        var saved = value.manualLabelsByVideo || value.labelsByVideo || (value.manualLabelStore && value.manualLabelStore.videos);
+        if (saved) collectBuckets(saved);
+        manualContainers = manualContainers.filter(function (name) { return name !== "manualLabelsByVideo" && name !== "labelsByVideo"; });
+      }
       manualContainers.forEach(function (key) {
         if (Object.prototype.hasOwnProperty.call(value, key)) {
           foundContainer = true;
           if (scope && /by_?video/i.test(key) && value[key] && !Array.isArray(value[key])) collectBuckets(value[key]);
-          else collectManualCandidates(value[key], identity, true, output, seen, scope);
+          else if (matches || !Array.isArray(value[key])) collectManualCandidates(value[key], identity, true, output, seen, scope);
         }
       });
       ["videos", "videoRecords", "video_records", "datasets"].forEach(function (key) {
@@ -2829,12 +2839,7 @@
           collectManualCandidates(value[key], identity, true, output, seen, scope);
         }
       });
-      if (scope && !inheritedManual) {
-        // A summary reads a whole extension state, not an arbitrary label map.
-        // Its other fields include disabled reviews and undo history.
-        if (value.manualLabelStore && value.manualLabelStore.videos) collectBuckets(value.manualLabelStore.videos);
-        return;
-      }
+      if (stateRoot) return;
       if (foundContainer) {
         // A state object can have both the fallback array and a durable map. Do
         // not descend into unrelated fields such as fixture strokes.
@@ -3016,13 +3021,17 @@
       candidates.forEach(function (candidate, index) {
         var record = candidate.record;
         if (explicitlyFixture(record, options, fixtureIds)) return;
+        if (options.onAcceptedSuggestion && record.source === "auto" && record.status === "accepted" &&
+            record.provenance === "suggestion" && (candidate.identity.videoKey || candidate.identity.videoUrl)) {
+          options.onAcceptedSuggestion(record);
+        }
         var manual = hasManualProvenance(record);
         if (manual === false) return;
         if (manual !== true && candidate.inheritedManual !== true && !Array.isArray(input) && !isLabelRecord(input)) return;
         var normalized = normalizeManualRecord(candidate, index);
         if (options.manualScope) {
           if (!normalized.videoKey && !normalized.videoUrl) return;
-          var excluded = [normalized.status, normalized.source, record.evidence_state, record.evidenceState].some(function (value) {
+          var excluded = [normalized.status, normalized.source, provenanceSource({ provenance: record.provenance }), record.evidence_state, record.evidenceState].some(function (value) {
             var tag = String(value || "").toLowerCase().replace(/[ _]+/g, "-");
             return NON_MANUAL_SOURCES[tag] || tag === "auto-accepted" || tag === "cv";
           });

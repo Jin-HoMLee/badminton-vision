@@ -22,6 +22,7 @@ class Element {
   style = {};
   constructor(tag) { this.tag = tag; }
   appendChild(child) { this.children.push(child); }
+  replaceChild(node, previous) { this.children.splice(this.children.indexOf(previous), 1, node); }
   replaceChildren(...children) { this.children = children; }
   setAttribute(name, value) { this[name] = value; }
   addEventListener(name, fn) { this[name] = fn; }
@@ -357,4 +358,84 @@ test("touching, added and removed rallies use stable start order and keep invali
   state.manualLabelsByVideo[state.videoKey] = [];
   page.refresh();
   assert.equal(page.controls().length, 0);
+});
+
+// Summary review regressions: preserve current storage, separate evidence sources and keep a press live.
+test("current label store wins over retained legacy stores after an edit or deletion", async () => {
+  const { state, labels } = comparison();
+  const old = [{ ...labels[5], shot: "Drop" }];
+  state.labelsByVideo = { [state.videoKey]: old };
+  state.manualLabelStore = { videos: { [state.videoKey]: old } };
+  const page = manualPage(state);
+  assert.match(page.open(1), /Smash/);
+  labels.length = 0;
+  page.refresh();
+  assert.match(page.app.text, /0 manual labels/);
+  assert.equal((await page.csv("Shots")).trim().split("\n").length, 1);
+  delete state.manualLabelsByVideo;
+  page.refresh();
+  assert.match(page.open(0), /Drop/);
+});
+
+test("switching active videos retains the opening bucket without foreign flat or runtime strokes", async () => {
+  const { state } = comparison();
+  const page = manualPage(state);
+  const other = saved(doubles);
+  const drop = { eventId: "smash", shot: "Drop", startSec: 1198 };
+  Object.assign(state, { videoKey: other.videoKey, videoUrl: other.videoUrl, manualLabels: [drop] });
+  page.storage.bvRuntimeStatus = { videoKey: other.videoKey, result: { strokeEvents: [{ ...drop, eventId: "foreign" }] } };
+  page.refresh();
+  assert.equal(page.controls().length, 0);
+  assert.match(page.app.text, /7 manual labels/);
+  const shots = await page.csv("Shots");
+  assert.match(shots, /smash,1198.12,,Smash/);
+  assert.doesNotMatch(shots, /Drop/);
+});
+
+test("accepted suggestions remain only in Shots CSV with their provenance", async () => {
+  const { state, labels } = comparison();
+  labels.push({ eventId: "accepted", shot: "Push", startSec: 1199, endSec: 1200, source: "auto", status: "accepted", provenance: "suggestion" });
+  const page = manualPage(state);
+  assert.match(await page.csv("Shots"), /,accepted,1199,1200,Push,,,,,,,,suggestion\n/);
+  assert.match(page.app.text, /7 manual labels/);
+  assert.doesNotMatch(page.open(1), /Push/);
+});
+
+test("imported automatic records do not replace manual IDs or inflate totals", async () => {
+  const { state, labels } = comparison();
+  labels.push({ ...labels[5], shot: "Drop", provenance: "auto-accepted" }, { ...labels[5], eventId: "model", provenance: "cv" });
+  const page = manualPage(state);
+  assert.match(page.app.text, /7 manual labels/);
+  assert.match(page.open(1), /Smash/);
+  assert.doesNotMatch(await page.csv("Shots"), /Drop/);
+});
+
+test("elapsed minutes are valid after one hour without permitting invalid seconds or hour components", async () => {
+  const { state, labels } = comparison();
+  labels.splice(0, labels.length, { eventId: "late", shot: "Clear", time: "60:01.000" },
+    { eventId: "invalid", shot: "Block", time: "60:60" }, { eventId: "minutes", shot: "Drive", time: "1:60:01" });
+  const page = manualPage(state);
+  assert.match(page.open(0), /Clear1:00:01.000Outside.*BlockTime unknownInvalid.*DriveTime unknownInvalid/);
+  assert.match(await page.csv("Shots"), /,late,3601,,Clear/);
+});
+
+test("unrelated updates keep the pressed disclosure mounted until release", () => {
+  const { state } = comparison();
+  const page = manualPage(state);
+  const pressed = page.controls()[2];
+  page.storage.bvRuntimeStatus = { phase: "fallback" };
+  page.refresh();
+  assert.ok(page.controls()[2] === pressed);
+  pressed.click();
+  assert.equal(pressed["aria-expanded"], "true");
+  assert.match(page.app.text, /Local analysis fallback/);
+});
+
+test("reviewed label counts explain partial shot coverage only with the breakdown", () => {
+  const { state, labels } = comparison();
+  const page = manualPage(state);
+  assert.match(page.app.text, /Saved labels may cover only some shots/);
+  labels.length = 0;
+  page.refresh();
+  assert.doesNotMatch(page.app.text, /Saved labels may cover only some shots/);
 });

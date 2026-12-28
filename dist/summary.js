@@ -14,10 +14,12 @@
   function runtimeResult() {
     return runtimeStatus && runtimeStatus.result && typeof runtimeStatus.result === "object" ? runtimeStatus.result : null;
   }
-  function evidenceStrokes() {
+  function evidenceStrokes(inScope) {
     var result = runtimeResult();
+    if (!inScope(runtimeStatus || {}) || !inScope(result || {})) return [];
+    if (!inScope(storedState) && !(runtimeStatus && (runtimeStatus.videoKey || runtimeStatus.videoUrl) || result && (result.videoKey || result.videoUrl))) return [];
     if (fixtureRuntime()) return data.strokes.slice();
-    return result && Array.isArray(result.strokeEvents) ? result.strokeEvents : [];
+    return result && Array.isArray(result.strokeEvents) ? result.strokeEvents.filter(inScope) : [];
   }
 
   function formatTime(seconds) {
@@ -55,9 +57,13 @@
           return !video || typeof video !== "object" || (matchesKey(video) && matchesUrl(video) && inScope(video));
         });
     }
-    return window.BVAnalysis.calculateManualDatasetSummary(storedState, {
-      videoKey: key, videoUrl: currentVideoUrl(), datasetLabel: currentVideoLabel(), manualScope: inScope, fixtureRows: data.strokes
+    var accepted = [];
+    var summary = window.BVAnalysis.calculateManualDatasetSummary(storedState, {
+      videoKey: key, videoUrl: currentVideoUrl(), datasetLabel: currentVideoLabel(), manualScope: inScope, fixtureRows: data.strokes,
+      onAcceptedSuggestion: function (record) { accepted.push(record); }
     });
+    summary.strokes = reviewStrokes(evidenceStrokes(inScope), accepted, summary.records);
+    return summary;
   }
   function manualSummaryViewModel(summary) {
     var dataset = summary && summary.dataset || {};
@@ -210,7 +216,7 @@
       model.pending ? model.pending + " pending · " : "", model.reason
     ]));
     if (model.totals) {
-      details.push(ui.el("p", {}, [model.complete ? "Only saved, reviewed rallies count, not all play in the editor range." : "Provisional totals · Only checked and retained rallies so far."]));
+      details.push(ui.el("p", {}, [model.complete ? "Only saved, reviewed rallies count, not all play in the editor range." + (records.length ? " Saved labels may cover only some shots." : "") : "Provisional totals · Only checked and retained rallies so far."]));
       details.push(ui.el("div", { className: "bv-reviewed-stats" }, [
         ui.stat("Kept", String(model.count)), ui.stat("Total duration", seconds(model.totals.total), "s"),
         ui.stat("Average", seconds(model.totals.mean), "s"), ui.stat("Longest", seconds(model.totals.longest), "s")
@@ -260,25 +266,20 @@
     link.click();
     setTimeout(function () { URL.revokeObjectURL(link.href); }, 0);
   }
-  function reviewStrokes(records) {
+  function reviewStrokes(evidence, accepted, records) {
     var overrides = records.map(function (record) {
       return Object.assign({}, record.original, { eventId: record.shotId, startSec: record.startSec });
     });
-    return window.BVReview.mergeStrokes(evidenceStrokes(), overrides);
+    return window.BVReview.mergeStrokes(evidence, accepted.concat(overrides));
   }
-  function shotRows(manualRecords) {
+  function shotRows(summary) {
     var videoUrl = currentVideoUrl();
-    var rows = reviewStrokes(manualRecords).map(function (stroke, index) {
-      return window.BVReview ? window.BVReview.toShotRow(stroke, videoUrl, index) : { video_url: videoUrl, shot_id: stroke.eventId, label: stroke.shot || "unclassified" };
-    });
+    var saved = new Map(summary.records.map(function (record) { return [record.shotId, record]; }));
     // Keep the feed ordering but serialize saved fields, not display defaults.
-    manualRecords.forEach(function (manual, index) {
-      var manualRow = window.BVAnalysis.manualRecordToShotRow(manual, videoUrl, index);
-      var existing = rows.findIndex(function (row) { return row.shot_id != null && String(row.shot_id) === String(manualRow.shot_id); });
-      if (existing < 0) rows.push(manualRow);
-      else rows[existing] = Object.assign({}, rows[existing], manualRow);
+    return summary.strokes.map(function (stroke, index) {
+      var record = saved.get(String(stroke.eventId));
+      return record ? window.BVAnalysis.manualRecordToShotRow(record, videoUrl, index) : window.BVReview.toShotRow(stroke, videoUrl, index);
     });
-    return rows;
   }
   function manualDatasetBlock(summary) {
     var model = manualSummaryViewModel(summary);
@@ -390,11 +391,12 @@
       ui.el("div", { id: "rally-export-status", role: "status" }, [offer.label + " · " + offer.rows.length + (offer.rows.length === 1 ? " row" : " rows"), offer.reason ? " · " + offer.reason : ""])
     ]);
   }
+  var summaryRoot;
+  var reviewSnapshot;
   function render() {
     var manualSummary = manualDatasetSummary();
     var focusKey;
     disclosures.forEach(function (entry, key) { if (entry.button === document.activeElement) focusKey = key; });
-    disclosures.clear();
     var result = runtimeResult();
     var diagnostic = fixtureRuntime();
     var ranked = window.BVAnalysis.rankRallies(diagnostic ? data.rallies : result && Array.isArray(result.rallies) ? result.rallies : []).slice(0, 5);
@@ -405,7 +407,7 @@
         ui.el("p", {}, ["Video: " + currentVideoLabel() + " · Dataset: " + (openingKey || storedState.videoKey || currentVideoUrl()) + " · local data only, nothing uploaded"])
       ]),
       ui.el("div", { className: "bv-summary-actions" }, [
-        ui.button("Shots CSV", { icon: "download", onClick: function () { download("badminton-vision-shots.csv", window.BVAnalysis.toShotsCsv(shotRows(manualSummary.records), { includeManualMetadata: true })); } }),
+        ui.button("Shots CSV", { icon: "download", onClick: function () { download("badminton-vision-shots.csv", window.BVAnalysis.toShotsCsv(shotRows(manualSummary), { includeManualMetadata: true })); } }),
         rallyControls()
       ])
     ]);
@@ -414,7 +416,7 @@
       : runtimeStatus && runtimeStatus.inference && runtimeStatus.analyzer !== "fixture-probe-v1"
         ? ui.callout("guide", "Local pose runtime active", "Pose tracking runs on-device and the bounded shuttle candidate stays local. Rally shots, rally ends, and winner attribution remain unknown unless evidence supports them.")
         : ui.callout("guide", runtimeStatus && runtimeStatus.resultKind === "runtime-integration-probe" ? "Fixture result observed" : "Fixture analyzer boundary", "The deterministic local fixture is an integration probe, not production CV. Player detections remain unknown/partial; manual labels stay local and editable.");
-    var reviewedStrokes = reviewStrokes(manualSummary.records);
+    var reviewedStrokes = manualSummary.strokes;
     var shotTotal = 249 + Math.max(0, reviewedStrokes.length - data.strokes.length);
     var reviewMeta = "fixture/demo probe only · not manual statistics · " + shotTotal + " fixture-context shots";
     var overview = block("Fixture/demo context (not manual statistics)", reviewMeta, ui.el("div", { className: "bv-overview-grid" }, [ui.stat("Match duration", "1:12:40"), ui.stat("Rallies", "42"), ui.stat("Shots", String(shotTotal)), ui.stat("Avg rally", "8.4", "shots", "fixture probe"), ui.stat("Longest rally", "31", "shots", "fixture probe · 18:42", true)]));
@@ -430,7 +432,21 @@
     var visibleCount = function (predicate) { return visibleLandings.filter(predicate).length; };
     var map = ui.el("div", { className: "bv-map-layout" }, [ui.el("div", {}, [ui.courtDiagram({ renderWidth: 190, labels: true, landings: visibleLandings, colorBy: mapMode, ariaLabel: "Court landing map" })]), ui.el("div", { className: "bv-map-copy" }, [ui.segmented([{ value: "call", label: "By line call" }, { value: "player", label: "By player" }, { value: "pro", label: "Compare to pro", disabled: true }], mapMode, function (value) { mapMode = value; render(); }), ui.el("p", {}, [diagnostic ? "One dot per shot: the point on the court where the shuttle came down, for every rally in this match. Dots are projected through the court seed onto the canonical 13.40 × 6.10 m court, so they are comparable across camera angles and across videos." : "No accepted landing evidence is available from the local runtime. The bounded shuttle candidate is not a line call or landing claim."]), mapMode === "player" ? ui.legend([{ color: "var(--player-a)", label: "Player A hit it", value: visibleCount(function (point) { return point.side === "a"; }) }, { color: "var(--player-b)", label: "Player B hit it", value: visibleCount(function (point) { return point.side === "b"; }) }]) : ui.legend([{ color: "var(--signal-in)", label: "Landed in", value: visibleCount(function (point) { return point.call === "IN"; }) }, { color: "var(--signal-out)", label: "Landed out", value: visibleCount(function (point) { return point.call === "OUT"; }) }, { color: "var(--signal-unknown)", label: "Not located", value: visibleCount(function (point) { return point.call === "UNKNOWN"; }), dashed: true }]), ui.el("p", { className: "bv-disclaimer" }, [diagnostic ? "A 40 mm line belongs to the area it bounds (BWF Law 1.3), so a shuttle touching the line reads IN. Shots the shuttle tracker could not locate stay dashed and are excluded from the counts above." : "A 40 mm line belongs to the area it bounds (BWF Law 1.3), but this runtime has no accepted landing or line-call evidence."])])]);
     var landingMap = block("Fixture/demo landing probe (not manual statistics)", located + " of " + visibleLandings.length + " shots located · " + (visibleLandings.length - located) + " unknown", map);
-    app.replaceChildren(ui.el("div", { className: "bv-summary-inner" }, [header, runtimeNotice, manualDatasetBlock(manualSummary), reviewedBlock(review, manualSummary.records), overview, mixes, topRallies, landingMap]));
+    var before = [header, runtimeNotice, manualDatasetBlock(manualSummary)];
+    var after = [overview, mixes, topRallies, landingMap];
+    var snapshot = review && JSON.stringify([review, manualSummary.records]);
+    if (snapshot && snapshot === reviewSnapshot) {
+      // A detached button loses an in-progress pointer or Space press, even
+      // if the replacement regains focus before release.
+      before.concat(after).forEach(function (node, i) {
+        summaryRoot.replaceChild(node, summaryRoot.children[i < before.length ? i : i + 1]);
+      });
+      return;
+    }
+    reviewSnapshot = snapshot;
+    disclosures.clear();
+    summaryRoot = ui.el("div", { className: "bv-summary-inner" }, before.concat(reviewedBlock(review, manualSummary.records), after));
+    app.replaceChildren(summaryRoot);
     syncDisclosures();
     if (disclosures.has(focusKey)) disclosures.get(focusKey).button.focus({ preventScroll: true });
   }
