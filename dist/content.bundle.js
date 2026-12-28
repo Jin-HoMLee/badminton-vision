@@ -2740,7 +2740,7 @@
       return text ? text : null;
     }
 
-    function manualMediaSeconds(value) {
+    function manualMediaSeconds(value, allowElapsedMinutes) {
       if (typeof value === "number") return isFinite(value) && value >= 0 ? value : null;
       if (typeof value !== "string") return null;
       var text = value.trim();
@@ -2748,7 +2748,7 @@
       if (/^\d+(?:\.\d+)?$/.test(text)) return Number(text);
       var parts = text.split(":");
       if (parts.length === 2 || parts.length === 3) {
-        var elapsedMinutes = parts.length === 2;
+        var elapsedMinutes = allowElapsedMinutes && parts.length === 2;
         var seconds = Number(parts.pop());
         var minutes = Number(parts.pop());
         var hours = parts.length ? Number(parts.pop()) : 0;
@@ -2932,7 +2932,7 @@
       return null;
     }
 
-    function normalizeManualRecord(candidate, index) {
+    function normalizeManualRecord(candidate, index, allowElapsedMinutes) {
       var record = candidate.record || {};
       var identity = candidate.identity || {};
       var eventId = firstValue(record, ["eventId", "event_id", "shotId", "shot_id", "id"]);
@@ -2946,8 +2946,8 @@
         if (startValue == null) startValue = firstValue(timestamp, ["startSec", "start_sec", "start", "time"]);
         if (endValue == null) endValue = firstValue(timestamp, ["endSec", "end_sec", "end"]);
       } else if (startValue == null && timestamp != null) startValue = timestamp;
-      var startSec = manualMediaSeconds(startValue);
-      var endSec = manualMediaSeconds(endValue);
+      var startSec = manualMediaSeconds(startValue, allowElapsedMinutes);
+      var endSec = manualMediaSeconds(endValue, allowElapsedMinutes);
       function invalidClock(value, parsed) {
         return value != null && (parsed == null || !Number.isSafeInteger(Math.round(parsed * 1000)) ||
           (typeof value === "string" && !/^\d+(?::\d+){0,2}(?:\.\d+)?$/.test(value.trim())));
@@ -3021,14 +3021,14 @@
       candidates.forEach(function (candidate, index) {
         var record = candidate.record;
         if (explicitlyFixture(record, options, fixtureIds)) return;
-        if (options.onAcceptedSuggestion && record.source === "auto" && record.status === "accepted" &&
+        if (options.onSavedStroke && record.source === "auto" && record.status === "accepted" &&
             record.provenance === "suggestion" && (candidate.identity.videoKey || candidate.identity.videoUrl)) {
-          options.onAcceptedSuggestion(record);
+          options.onSavedStroke(record);
         }
         var manual = hasManualProvenance(record);
         if (manual === false) return;
         if (manual !== true && candidate.inheritedManual !== true && !Array.isArray(input) && !isLabelRecord(input)) return;
-        var normalized = normalizeManualRecord(candidate, index);
+        var normalized = normalizeManualRecord(candidate, index, Boolean(options.manualScope));
         if (options.manualScope) {
           if (!normalized.videoKey && !normalized.videoUrl) return;
           var excluded = [normalized.status, normalized.source, provenanceSource({ provenance: record.provenance }), record.evidence_state, record.evidenceState].some(function (value) {
@@ -3037,6 +3037,7 @@
           });
           if (excluded) return;
         } else if (!videoMatches(normalized, options)) return;
+        if (options.onSavedStroke) options.onSavedStroke(record, normalized);
         var key = normalized.eventId == null ? "index:" + String(index) : "event:" + normalized.eventId;
         if (positions[key] == null) {
           positions[key] = result.length;

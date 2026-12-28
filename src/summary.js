@@ -19,7 +19,8 @@
     if (!inScope(runtimeStatus || {}) || !inScope(result || {})) return [];
     if (!inScope(storedState) && !(runtimeStatus && (runtimeStatus.videoKey || runtimeStatus.videoUrl) || result && (result.videoKey || result.videoUrl))) return [];
     if (fixtureRuntime()) return data.strokes.slice();
-    return result && Array.isArray(result.strokeEvents) ? result.strokeEvents.filter(inScope) : [];
+    if (!result || !Array.isArray(result.strokeEvents)) return [];
+    return result.strokeEvents.filter(function (stroke) { return stroke && typeof stroke === "object" && inScope(stroke); });
   }
 
   function formatTime(seconds) {
@@ -57,12 +58,17 @@
           return !video || typeof video !== "object" || (matchesKey(video) && matchesUrl(video) && inScope(video));
         });
     }
-    var accepted = [];
+    // Feed ordering breaks time and sequence ties by first occurrence, across
+    // both accepted suggestions and manual labels. Corrections keep that slot.
+    var overrides = new Map();
     var summary = window.BVAnalysis.calculateManualDatasetSummary(storedState, {
       videoKey: key, videoUrl: currentVideoUrl(), datasetLabel: currentVideoLabel(), manualScope: inScope, fixtureRows: data.strokes,
-      onAcceptedSuggestion: function (record) { accepted.push(record); }
+      onSavedStroke: function (record, manual) {
+        if (manual) overrides.set(manual.shotId, Object.assign({}, record, { eventId: manual.shotId, startSec: manual.startSec }));
+        else if (!overrides.has(String(record.eventId))) overrides.set(String(record.eventId), record);
+      }
     });
-    summary.strokes = reviewStrokes(evidenceStrokes(inScope), accepted, summary.records);
+    summary.strokes = window.BVReview.mergeStrokes(evidenceStrokes(inScope), Array.from(overrides.values()));
     return summary;
   }
   function manualSummaryViewModel(summary) {
@@ -265,12 +271,6 @@
     link.download = name;
     link.click();
     setTimeout(function () { URL.revokeObjectURL(link.href); }, 0);
-  }
-  function reviewStrokes(evidence, accepted, records) {
-    var overrides = records.map(function (record) {
-      return Object.assign({}, record.original, { eventId: record.shotId, startSec: record.startSec });
-    });
-    return window.BVReview.mergeStrokes(evidence, accepted.concat(overrides));
   }
   function shotRows(summary) {
     var videoUrl = currentVideoUrl();

@@ -56,7 +56,7 @@ function summary(initial = saved()) {
   const respond = () => reads.shift()(storage);
   respond();
   const button = (name = "Rallies CSV") => app.nodes.find(node => node.tag === "button" && node.text === name);
-  return { app, files, storage, respond, button, model: context.BVSummary.reviewedRallies,
+  return { app, files, storage, respond, button, model: context.BVSummary.reviewedRallies, analysis: context.BVAnalysis,
     refresh() { notify({ bvState: {} }, "local"); respond(); } };
 }
 
@@ -298,9 +298,13 @@ test("saved legacy corrections survive conflicting identities and nonmanual evid
   const record = { eventId: "legacy", shot: "Lift", startSec: 1197, player: "B", source: "manual" };
   state.manualLabels = [record, { ...record, shot: "Smash", provenance: "manual-edit", axes: { Timing: "late" } }];
   state.manualLabelsByVideo = {
-    [other.videoKey]: [{ ...record, videoKey: state.videoKey, videoUrl: state.videoUrl }],
-    [state.videoKey]: [{ ...record, videoUrl: other.videoUrl }, { ...record, videoKey: other.videoKey, videoUrl: state.videoUrl },
-      { ...record, source: "automatic" }, { ...record, status: "suggested" }, { ...record, source: "auto-accepted" }, { ...record, demo: true }]
+    [other.videoKey]: [{ ...record, eventId: "foreign-bucket", videoKey: state.videoKey, videoUrl: state.videoUrl }],
+    [state.videoKey]: [
+      { ...record, eventId: "foreign-url", videoUrl: other.videoUrl },
+      { ...record, eventId: "foreign-key", videoKey: other.videoKey, videoUrl: state.videoUrl },
+      { ...record, eventId: "automatic", source: "automatic" }, { ...record, eventId: "suggested", status: "suggested" },
+      { ...record, eventId: "accepted", source: "auto-accepted" }, { ...record, eventId: "demo", demo: true }
+    ]
   };
   const page = manualPage(state);
   assert.match(page.app.text, /1 manual label ·/);
@@ -438,4 +442,34 @@ test("reviewed label counts explain partial shot coverage only with the breakdow
   labels.length = 0;
   page.refresh();
   assert.doesNotMatch(page.app.text, /Saved labels may cover only some shots/);
+});
+
+test("elapsed minutes in Match summary do not change overlay import duplicate detection", () => {
+  const { analysis } = summary();
+  const imported = analysis.normalizeImportedShots([{ eventId: "late", shot: "Clear", startSec: "60:01.000" }], {
+    existing: [{ eventId: "earlier", shot: "Clear", startSec: 3601 }]
+  });
+  assert.equal(imported.imported, 1);
+  assert.equal(imported.records[0].startSec, null);
+});
+
+test("mixed manual and accepted Shots CSV ties keep saved order", async () => {
+  const { state, labels } = comparison();
+  labels.splice(1, 0, { eventId: "return", shot: "Lift", startSec: 1177.2, source: "auto", status: "accepted", provenance: "suggestion" });
+  const page = manualPage(state);
+  const ids = (await page.csv("Shots")).trim().split("\n").slice(1).map(row => row.split(",")[1]);
+  assert.deepEqual(ids, labels.map(label => label.eventId));
+});
+
+test("malformed runtime strokes cannot prevent opt-out or hide valid shot rows", async () => {
+  const { state } = comparison();
+  const page = manualPage(state);
+  page.open(0);
+  state.settings.rallyLabelerEnabled = false;
+  page.storage.bvRuntimeStatus = { result: { strokeEvents: [null, "invalid", { eventId: "runtime", shot: "Drop", startSec: 1193 }] } };
+  page.refresh();
+  assert.doesNotMatch(page.app.text, /Reviewed rallies/);
+  const rows = (await page.csv("Shots")).trim().split("\n").slice(1);
+  assert.equal(rows.length, 8);
+  assert.match(rows[2], /,runtime,1193,1193.4,Drop/);
 });
