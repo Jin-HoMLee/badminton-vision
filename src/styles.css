@@ -413,7 +413,7 @@ button:focus-visible, [tabindex]:focus-visible { outline: none; box-shadow: var(
 .bv-reviewed [aria-expanded="true"] { color: var(--lime-400); border-color: currentColor; }
 .bv-reviewed [aria-expanded="true"] svg { transform: rotate(180deg); }
 .bv-saved-labels { list-style: none; margin: var(--sp-2) 0; padding: var(--sp-3); background: var(--ink-900); font: var(--type-body-sm); overflow-wrap: anywhere; }
-.bv-saved-labels li { display: grid; grid-template-columns: minmax(110px, 1fr) 2fr auto; gap: var(--sp-1) var(--sp-4); margin: var(--sp-3) 0; padding-left: var(--sp-3); border-left: 3px solid var(--text-faint); }
+.bv-saved-labels li { display: grid; grid-template-columns: minmax(110px, 30%) 1fr auto; gap: var(--sp-1) var(--sp-4); margin: var(--sp-3) 0; padding-left: var(--sp-3); border-left: 3px solid var(--text-faint); }
 .bv-saved-labels [data-player="Player A"] { border-color: var(--player-a); }
 .bv-saved-labels [data-player="Player B"] { border-color: var(--player-b); }
 .bv-saved-labels strong { color: var(--text-primary); }
