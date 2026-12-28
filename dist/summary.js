@@ -6,11 +6,7 @@
   var mapMode = "call";
   var notice = "";
   var runtimeStatus = null;
-  var storedState = window.BVState ? window.BVState.initialExtensionState() : { manualLabels: [] };
-  // Keep the raw storage object as well as the current UI-state projection:
-  // an older state normalizer only accepts a flat manualLabels array, while a
-  // durable worker may persist that field as a per-video map.
-  var storedManualSource = storedState;
+  var storedState = {};
 
   function fixtureRuntime() {
     return Boolean(runtimeStatus && (runtimeStatus.resultKind === "runtime-integration-probe" || runtimeStatus.analyzer === "fixture-probe-v1"));
@@ -18,10 +14,13 @@
   function runtimeResult() {
     return runtimeStatus && runtimeStatus.result && typeof runtimeStatus.result === "object" ? runtimeStatus.result : null;
   }
-  function evidenceStrokes() {
+  function evidenceStrokes(inScope) {
     var result = runtimeResult();
+    if (!inScope(runtimeStatus || {}) || !inScope(result || {})) return [];
+    if (!inScope(storedState) && !(runtimeStatus && (runtimeStatus.videoKey || runtimeStatus.videoUrl) || result && (result.videoKey || result.videoUrl))) return [];
     if (fixtureRuntime()) return data.strokes.slice();
-    return result && Array.isArray(result.strokeEvents) ? result.strokeEvents : [];
+    if (!result || !Array.isArray(result.strokeEvents)) return [];
+    return result.strokeEvents.filter(function (stroke) { return stroke && typeof stroke === "object" && inScope(stroke); });
   }
 
   function formatTime(seconds) {
@@ -33,16 +32,44 @@
   function currentVideoUrl() {
     var from = "";
     try { from = new URLSearchParams(window.location.search).get("from") || ""; } catch (_) {}
-    return storedState.videoUrl || storedManualSource.videoUrl || (from && /^https?:/.test(from) ? from : data.video.url);
+    return (openingKey && !matchesVideo(storedState, openingKey) ? from : storedState.videoUrl) || (from && /^https?:/.test(from) ? from : data.video.url);
   }
   function currentVideoLabel() {
     var url = currentVideoUrl();
     return url === data.video.url ? data.video.title : "selected local video";
   }
   function manualDatasetSummary() {
-    var options = { videoUrl: currentVideoUrl(), datasetLabel: currentVideoLabel() };
-    if (storedState.videoKey || storedManualSource.videoKey) options.videoKey = storedState.videoKey || storedManualSource.videoKey;
-    return window.BVAnalysis.calculateManualDatasetSummary(storedManualSource, options);
+    var key = openingKey || storedState.videoKey || window.BVState.videoKeyForUrl(currentVideoUrl());
+    function matchesKey(value) {
+      if (value == null || value === "") return true;
+      if (typeof value === "object") return matchesKey(value.key) && matchesKey(value.id) && matchesKey(value.videoKey);
+      if (/^https?:/i.test(value)) return matchesUrl(value);
+      return value === key || "youtube:" + value === key;
+    }
+    function matchesUrl(value) {
+      if (value == null || value === "") return true;
+      if (typeof value === "object") return matchesUrl(value.url) && matchesUrl(value.href);
+      return window.BVState.videoKeyForUrl(value) === key;
+    }
+    function inScope(value) {
+      return [value.videoKey, value.video_key, value.videoId, value.video_id].every(matchesKey) &&
+        [value.videoUrl, value.video_url, value.url].every(matchesUrl) &&
+        [value.video, value.videoInfo, value.video_info].every(function (video) {
+          return !video || typeof video !== "object" || (matchesKey(video) && matchesUrl(video) && inScope(video));
+        });
+    }
+    // Feed ordering breaks time and sequence ties by first occurrence, across
+    // both accepted suggestions and manual labels. Corrections keep that slot.
+    var overrides = new Map();
+    var summary = window.BVAnalysis.calculateManualDatasetSummary(storedState, {
+      videoKey: key, videoUrl: currentVideoUrl(), datasetLabel: currentVideoLabel(), manualScope: inScope, fixtureRows: data.strokes,
+      onSavedStroke: function (record, manual) {
+        if (manual) overrides.set(manual.shotId, Object.assign({}, record, { eventId: manual.shotId, startSec: manual.startSec }));
+        else if (!overrides.has(String(record.eventId))) overrides.set(String(record.eventId), record);
+      }
+    });
+    summary.strokes = window.BVReview.mergeStrokes(evidenceStrokes(inScope), Array.from(overrides.values()));
+    return summary;
   }
   function manualSummaryViewModel(summary) {
     var dataset = summary && summary.dataset || {};
@@ -122,7 +149,70 @@
     return (!record.videoKey || record.videoKey === key) && (!record.videoUrl || window.BVState.videoKeyForUrl(record.videoUrl) === key);
   }
   function seconds(ms) { return (ms / 1000).toFixed(3); }
-  function reviewedBlock(model) {
+  function groupLabels(rows, records) {
+    var groups = rows.map(function (row) {
+      return { id: row.rally_id, start: Math.round(row.start_sec * 1000), end: Math.round(row.end_sec * 1000), items: [] };
+    });
+    var apart = [];
+    function start(record) { return record.startSec == null || record.invalidStart ? Infinity : Math.round(record.startSec * 1000); }
+    var index = 0;
+    records.slice().sort(function (a, b) { return start(a) - start(b); }).forEach(function (record) {
+      var ms = start(record);
+      var end = record.endSec == null ? null : Math.round(record.endSec * 1000);
+      // Reviewed rows are chronological and non-overlapping. A shared endpoint
+      // belongs to the later row, but a segment can finish on the earlier end.
+      while (index < groups.length && groups[index].end <= ms) index++;
+      var group = groups[index];
+      var reason = "";
+      if (record.invalidStart) reason = "Invalid start time";
+      else if (record.startSec == null) reason = "Missing start time";
+      else if (record.invalidEnd || (end != null && end < ms)) reason = "Invalid end time";
+      else if (!group || ms < group.start) reason = "Outside the reviewed rallies";
+      else if (end != null && end > group.end) reason = "Ends after " + group.id;
+      (reason ? apart : group.items).push({ record: record, reason: reason });
+    });
+    return { groups: groups, apart: apart };
+  }
+  var expanded = null;
+  var disclosures = new Map();
+  function syncDisclosures() {
+    if (!disclosures.has(expanded)) expanded = null;
+    disclosures.forEach(function (entry, key) {
+      entry.button.setAttribute("aria-expanded", String(key === expanded));
+      entry.panel.hidden = key !== expanded;
+    });
+  }
+  function labelDisclosure(items, rallyId) {
+    var key = rallyId == null ? "apart" : "row:" + rallyId;
+    var id = "saved-labels-" + disclosures.size;
+    var count = items.length + (items.length === 1 ? " label" : " labels");
+    var title = rallyId == null ? "Not grouped (" + items.length + ")" : count + " for " + rallyId;
+    var button = ui.button(rallyId == null ? title : count, {
+      ariaLabel: title, iconRight: "chevron-down", size: "sm", onClick: function () {
+        expanded = expanded === key ? null : key;
+        syncDisclosures();
+      }
+    });
+    button.setAttribute("aria-controls", id);
+    var time = window.BVRallyLabeler.formatSeconds;
+    var list = ui.el("ul", { className: "bv-saved-labels", "aria-label": title }, items.map(function (item) {
+      var record = item.record;
+      var clock = record.invalidStart || record.startSec == null ? "Time unknown" : time(record.startSec);
+      if (record.endSec != null && !record.invalidEnd) clock += " – " + time(record.endSec);
+      var player = record.player;
+      if (!player || /^(unknown|n\/a)$/i.test(player)) player = "Player unknown";
+      if (/^[AB]$/.test(player)) player = "Player " + player;
+      return ui.el("li", { "data-player": player }, [
+        ui.el("span", {}, [player]), ui.el("strong", {}, [record.label || "Unclassified"]),
+        ui.el("span", { className: "bv-saved-time" }, [clock]), item.reason ? ui.el("small", {}, [item.reason]) : null
+      ]);
+    }));
+    var panel = rallyId == null ? list : ui.el("tr", {}, [ui.el("td", { colspan: 6 }, [list])]);
+    panel.setAttribute("id", id);
+    disclosures.set(key, { button: button, panel: panel });
+    return { button: button, panel: panel };
+  }
+  function reviewedBlock(model, records) {
     if (!model) return null;
     var time = window.BVRallyLabeler.formatSeconds;
     var meta = openingKey || "Video unavailable";
@@ -132,7 +222,7 @@
       model.pending ? model.pending + " pending · " : "", model.reason
     ]));
     if (model.totals) {
-      details.push(ui.el("p", {}, [model.complete ? "Only saved, reviewed rallies count, not all play in the editor range." : "Provisional totals · Only checked and retained rallies so far."]));
+      details.push(ui.el("p", {}, [model.complete ? "Only saved, reviewed rallies count, not all play in the editor range." + (records.length ? " Saved labels may cover only some shots." : "") : "Provisional totals · Only checked and retained rallies so far."]));
       details.push(ui.el("div", { className: "bv-reviewed-stats" }, [
         ui.stat("Kept", String(model.count)), ui.stat("Total duration", seconds(model.totals.total), "s"),
         ui.stat("Average", seconds(model.totals.mean), "s"), ui.stat("Longest", seconds(model.totals.longest), "s")
@@ -141,13 +231,25 @@
     if (model.rows.length) {
       var actions = { approve: "Approved", correction: "Corrected", addition: "Added" };
       var labels = ["Rally", "Start", "End", "Duration", "Review"];
+      var breakdown = records.length ? groupLabels(model.rows, records) : null;
+      if (breakdown) labels.push("Manual labels");
+      var body = [];
+      model.rows.forEach(function (row, i) {
+        var cells = [row.rally_id, time(row.start_sec), time(row.end_sec), seconds(row.duration) + " s", actions[row.action]];
+        var items = breakdown && breakdown.groups[i].items;
+        var disclosure = items && items.length ? labelDisclosure(items, row.rally_id) : null;
+        if (breakdown) cells.push(disclosure ? disclosure.button : "None");
+        body.push(ui.el("tr", {}, cells.map(function (cell, index) { return ui.el("td", { "data-label": labels[index] }, [cell]); })));
+        if (disclosure) body.push(disclosure.panel);
+      });
       details.push(ui.el("table", { "aria-label": "Reviewed rallies" }, [
         ui.el("thead", {}, [ui.el("tr", {}, labels.map(function (label) { return ui.el("th", { scope: "col" }, [label]); }))]),
-        ui.el("tbody", {}, model.rows.map(function (row) {
-          var cells = [row.rally_id, time(row.start_sec), time(row.end_sec), seconds(row.duration) + " s", actions[row.action]];
-          return ui.el("tr", {}, cells.map(function (cell, index) { return ui.el("td", { "data-label": labels[index] }, [cell]); }));
-        }))
+        ui.el("tbody", {}, body)
       ]));
+      if (breakdown && breakdown.apart.length) {
+        var apart = labelDisclosure(breakdown.apart, null);
+        details.push(apart.button, apart.panel);
+      }
     }
     return block("Reviewed rallies", meta, ui.el("div", { className: "bv-reviewed" }, details));
   }
@@ -170,25 +272,14 @@
     link.click();
     setTimeout(function () { URL.revokeObjectURL(link.href); }, 0);
   }
-  function reviewStrokes() {
-    return window.BVReview ? window.BVReview.mergeStrokes(evidenceStrokes(), storedState.manualLabels) : evidenceStrokes();
-  }
-  function shotRows() {
+  function shotRows(summary) {
     var videoUrl = currentVideoUrl();
-    var manualRecords = manualDatasetSummary().records;
-    var rows = reviewStrokes().map(function (stroke, index) {
-      return window.BVReview ? window.BVReview.toShotRow(stroke, videoUrl, index) : { video_url: videoUrl, shot_id: stroke.eventId, label: stroke.shot || "unclassified" };
+    var saved = new Map(summary.records.map(function (record) { return [record.shotId, record]; }));
+    // Keep the feed ordering but serialize saved fields, not display defaults.
+    return summary.strokes.map(function (stroke, index) {
+      var record = saved.get(String(stroke.eventId));
+      return record ? window.BVAnalysis.manualRecordToShotRow(record, videoUrl, index) : window.BVReview.toShotRow(stroke, videoUrl, index);
     });
-    // The raw durable map may not be representable by the older review/state
-    // projection. Overlay manual rows by event id and append new manual events
-    // so export does not silently lose a per-video label collection.
-    manualRecords.forEach(function (manual, index) {
-      var manualRow = window.BVAnalysis.manualRecordToShotRow(manual, videoUrl, index);
-      var existing = rows.findIndex(function (row) { return row.shot_id != null && String(row.shot_id) === String(manualRow.shot_id); });
-      if (existing < 0) rows.push(manualRow);
-      else rows[existing] = Object.assign({}, rows[existing], manualRow);
-    });
-    return rows;
   }
   function manualDatasetBlock(summary) {
     var model = manualSummaryViewModel(summary);
@@ -300,7 +391,12 @@
       ui.el("div", { id: "rally-export-status", role: "status" }, [offer.label + " · " + offer.rows.length + (offer.rows.length === 1 ? " row" : " rows"), offer.reason ? " · " + offer.reason : ""])
     ]);
   }
+  var summaryRoot;
+  var reviewSnapshot;
   function render() {
+    var manualSummary = manualDatasetSummary();
+    var focusKey;
+    disclosures.forEach(function (entry, key) { if (entry.button === document.activeElement) focusKey = key; });
     var result = runtimeResult();
     var diagnostic = fixtureRuntime();
     var ranked = window.BVAnalysis.rankRallies(diagnostic ? data.rallies : result && Array.isArray(result.rallies) ? result.rallies : []).slice(0, 5);
@@ -308,10 +404,10 @@
       ui.iconButton("arrow-left", "Back to video", { variant: "solid", size: "md", onClick: backToVideo }),
       ui.el("div", { className: "bv-summary-heading" }, [
         ui.el("h1", {}, ["Match summary"]),
-        ui.el("p", {}, ["Video: " + currentVideoLabel() + " · Dataset: " + (storedState.videoKey || currentVideoUrl()) + " · local data only, nothing uploaded"])
+        ui.el("p", {}, ["Video: " + currentVideoLabel() + " · Dataset: " + (openingKey || storedState.videoKey || currentVideoUrl()) + " · local data only, nothing uploaded"])
       ]),
       ui.el("div", { className: "bv-summary-actions" }, [
-        ui.button("Shots CSV", { icon: "download", onClick: function () { download("badminton-vision-shots.csv", window.BVAnalysis.toShotsCsv(shotRows(), { includeManualMetadata: true })); } }),
+        ui.button("Shots CSV", { icon: "download", onClick: function () { download("badminton-vision-shots.csv", window.BVAnalysis.toShotsCsv(shotRows(manualSummary), { includeManualMetadata: true })); } }),
         rallyControls()
       ])
     ]);
@@ -320,9 +416,8 @@
       : runtimeStatus && runtimeStatus.inference && runtimeStatus.analyzer !== "fixture-probe-v1"
         ? ui.callout("guide", "Local pose runtime active", "Pose tracking runs on-device and the bounded shuttle candidate stays local. Rally shots, rally ends, and winner attribution remain unknown unless evidence supports them.")
         : ui.callout("guide", runtimeStatus && runtimeStatus.resultKind === "runtime-integration-probe" ? "Fixture result observed" : "Fixture analyzer boundary", "The deterministic local fixture is an integration probe, not production CV. Player detections remain unknown/partial; manual labels stay local and editable.");
-    var reviewedStrokes = reviewStrokes();
+    var reviewedStrokes = manualSummary.strokes;
     var shotTotal = 249 + Math.max(0, reviewedStrokes.length - data.strokes.length);
-    var manualSummary = manualDatasetSummary();
     var reviewMeta = "fixture/demo probe only · not manual statistics · " + shotTotal + " fixture-context shots";
     var overview = block("Fixture/demo context (not manual statistics)", reviewMeta, ui.el("div", { className: "bv-overview-grid" }, [ui.stat("Match duration", "1:12:40"), ui.stat("Rallies", "42"), ui.stat("Shots", String(shotTotal)), ui.stat("Avg rally", "8.4", "shots", "fixture probe"), ui.stat("Longest rally", "31", "shots", "fixture probe · 18:42", true)]));
     var filters = ui.el("div", { className: "bv-filter-row", "aria-label": "Shot mix filters" }, [ui.chip("All", filter === "all", function () { filter = "all"; render(); }), ui.chip("Player A", filter === "player a", function () { filter = "player a"; render(); }), ui.chip("Player B", filter === "player b", function () { filter = "player b"; render(); })]);
@@ -337,7 +432,23 @@
     var visibleCount = function (predicate) { return visibleLandings.filter(predicate).length; };
     var map = ui.el("div", { className: "bv-map-layout" }, [ui.el("div", {}, [ui.courtDiagram({ renderWidth: 190, labels: true, landings: visibleLandings, colorBy: mapMode, ariaLabel: "Court landing map" })]), ui.el("div", { className: "bv-map-copy" }, [ui.segmented([{ value: "call", label: "By line call" }, { value: "player", label: "By player" }, { value: "pro", label: "Compare to pro", disabled: true }], mapMode, function (value) { mapMode = value; render(); }), ui.el("p", {}, [diagnostic ? "One dot per shot: the point on the court where the shuttle came down, for every rally in this match. Dots are projected through the court seed onto the canonical 13.40 × 6.10 m court, so they are comparable across camera angles and across videos." : "No accepted landing evidence is available from the local runtime. The bounded shuttle candidate is not a line call or landing claim."]), mapMode === "player" ? ui.legend([{ color: "var(--player-a)", label: "Player A hit it", value: visibleCount(function (point) { return point.side === "a"; }) }, { color: "var(--player-b)", label: "Player B hit it", value: visibleCount(function (point) { return point.side === "b"; }) }]) : ui.legend([{ color: "var(--signal-in)", label: "Landed in", value: visibleCount(function (point) { return point.call === "IN"; }) }, { color: "var(--signal-out)", label: "Landed out", value: visibleCount(function (point) { return point.call === "OUT"; }) }, { color: "var(--signal-unknown)", label: "Not located", value: visibleCount(function (point) { return point.call === "UNKNOWN"; }), dashed: true }]), ui.el("p", { className: "bv-disclaimer" }, [diagnostic ? "A 40 mm line belongs to the area it bounds (BWF Law 1.3), so a shuttle touching the line reads IN. Shots the shuttle tracker could not locate stay dashed and are excluded from the counts above." : "A 40 mm line belongs to the area it bounds (BWF Law 1.3), but this runtime has no accepted landing or line-call evidence."])])]);
     var landingMap = block("Fixture/demo landing probe (not manual statistics)", located + " of " + visibleLandings.length + " shots located · " + (visibleLandings.length - located) + " unknown", map);
-    app.replaceChildren(ui.el("div", { className: "bv-summary-inner" }, [header, runtimeNotice, manualDatasetBlock(manualSummary), reviewedBlock(review), overview, mixes, topRallies, landingMap]));
+    var before = [header, runtimeNotice, manualDatasetBlock(manualSummary)];
+    var after = [overview, mixes, topRallies, landingMap];
+    var snapshot = review && JSON.stringify([review, manualSummary.records]);
+    if (snapshot && snapshot === reviewSnapshot) {
+      // A detached button loses an in-progress pointer or Space press, even
+      // if the replacement regains focus before release.
+      before.concat(after).forEach(function (node, i) {
+        summaryRoot.replaceChild(node, summaryRoot.children[i < before.length ? i : i + 1]);
+      });
+      return;
+    }
+    reviewSnapshot = snapshot;
+    disclosures.clear();
+    summaryRoot = ui.el("div", { className: "bv-summary-inner" }, before.concat(reviewedBlock(review, manualSummary.records), after));
+    app.replaceChildren(summaryRoot);
+    syncDisclosures();
+    if (disclosures.has(focusKey)) disclosures.get(focusKey).button.focus({ preventScroll: true });
   }
   function readStorage(onCurrent) {
     var version = onCurrent ? revision : ++revision;
@@ -349,12 +460,9 @@
       var next = reviewedRallies(raw, openingKey);
       if (Boolean(next) !== Boolean(review)) source = next ? "reviewed" : "ranked";
       review = next;
-      // The general state normalizer clones every review. Keep that map out of the manual projection.
-      storedManualSource = {};
-      Object.keys(raw).forEach(function (key) {
-        if (key !== "rallyReviewsByVideo" && key !== "rallyEstimateReceiptsByVideo") storedManualSource[key] = raw[key];
-      });
-      storedState = window.BVState.initialExtensionState(storedManualSource);
+      // Never normalize a projection that has already merged unscoped event IDs.
+      // The collector reads only label containers, not disabled review maps.
+      storedState = raw;
       runtimeStatus = !readError && result.bvRuntimeStatus || null;
       render();
       if (onCurrent && !readError) onCurrent();

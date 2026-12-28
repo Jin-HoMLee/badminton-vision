@@ -2740,7 +2740,7 @@
       return text ? text : null;
     }
 
-    function manualMediaSeconds(value) {
+    function manualMediaSeconds(value, allowElapsedMinutes) {
       if (typeof value === "number") return isFinite(value) && value >= 0 ? value : null;
       if (typeof value !== "string") return null;
       var text = value.trim();
@@ -2748,10 +2748,11 @@
       if (/^\d+(?:\.\d+)?$/.test(text)) return Number(text);
       var parts = text.split(":");
       if (parts.length === 2 || parts.length === 3) {
+        var elapsedMinutes = allowElapsedMinutes && parts.length === 2;
         var seconds = Number(parts.pop());
         var minutes = Number(parts.pop());
         var hours = parts.length ? Number(parts.pop()) : 0;
-        if (isFinite(hours) && isFinite(minutes) && isFinite(seconds) && hours >= 0 && minutes >= 0 && seconds >= 0 && minutes < 60 && seconds < 60) return hours * 3600 + minutes * 60 + seconds;
+        if (isFinite(hours) && isFinite(minutes) && isFinite(seconds) && hours >= 0 && minutes >= 0 && seconds >= 0 && (elapsedMinutes || minutes < 60) && seconds < 60) return hours * 3600 + minutes * 60 + seconds;
       }
       return null;
     }
@@ -2795,30 +2796,50 @@
       return hasAny(value, ["eventId", "event_id", "shotId", "shot_id", "id", "shot", "label", "shot_family", "shotFamily", "startSec", "start_sec", "startTime", "start_media_time", "hit_media_time", "media_time", "endSec", "end_sec", "endTime", "end_media_time", "time", "timestamp", "player", "playerId", "player_id", "source", "provenance", "status"]);
     }
 
-    function collectManualCandidates(value, inheritedIdentity, inheritedManual, output, seen) {
+    function collectManualCandidates(value, inheritedIdentity, inheritedManual, output, seen, scope) {
       if (value == null) return;
       if (Array.isArray(value)) {
-        value.forEach(function (entry) { collectManualCandidates(entry, inheritedIdentity, inheritedManual, output, seen); });
+        value.forEach(function (entry) { collectManualCandidates(entry, inheritedIdentity, inheritedManual, output, seen, scope); });
         return;
       }
       if (typeof value !== "object") return;
       if (seen.indexOf(value) >= 0) return;
       seen.push(value);
-      var identity = identityFrom(value, inheritedIdentity);
+      // Check each enclosing identity before a child can override it, including
+      // the bucket key even when the record repeats the selected URL.
+      var stateRoot = scope && !inheritedManual;
+      var matches = !scope || scope(value);
+      if (!matches && !stateRoot) return;
+      var identity = matches ? identityFrom(value, inheritedIdentity) : {};
       var manualContainers = ["manualLabels", "manual_labels", "manualRecords", "manual_records", "manualLabelRecords", "manual_label_records", "labelRecords", "label_records", "manualLabelsByVideo", "manual_labels_by_video", "labelsByVideo", "labels_by_video", "labelsByVideoId", "labels_by_video_id", "manualByVideo", "manual_by_video", "byVideo", "by_video"];
       var foundContainer = false;
+      function collectBuckets(map) {
+        Object.keys(map).forEach(function (key) {
+          if (!scope({ videoKey: key })) return;
+          collectManualCandidates(map[key], identityFrom({ videoKey: key }, identity), true, output, seen, scope);
+        });
+      }
+      if (stateRoot) {
+        // Match the state reader's fallback order even when the current map is
+        // empty. The active identity owns the flat projection, not every bucket.
+        var saved = value.manualLabelsByVideo || value.labelsByVideo || (value.manualLabelStore && value.manualLabelStore.videos);
+        if (saved) collectBuckets(saved);
+        manualContainers = manualContainers.filter(function (name) { return name !== "manualLabelsByVideo" && name !== "labelsByVideo"; });
+      }
       manualContainers.forEach(function (key) {
         if (Object.prototype.hasOwnProperty.call(value, key)) {
           foundContainer = true;
-          collectManualCandidates(value[key], identity, true, output, seen);
+          if (scope && /by_?video/i.test(key) && value[key] && !Array.isArray(value[key])) collectBuckets(value[key]);
+          else if (matches || !Array.isArray(value[key])) collectManualCandidates(value[key], identity, true, output, seen, scope);
         }
       });
       ["videos", "videoRecords", "video_records", "datasets"].forEach(function (key) {
         if (Object.prototype.hasOwnProperty.call(value, key)) {
           foundContainer = true;
-          collectManualCandidates(value[key], identity, true, output, seen);
+          collectManualCandidates(value[key], identity, true, output, seen, scope);
         }
       });
+      if (stateRoot) return;
       if (foundContainer) {
         // A state object can have both the fallback array and a durable map. Do
         // not descend into unrelated fields such as fixture strokes.
@@ -2826,7 +2847,7 @@
       }
       if (hasAny(value, ["labels", "records", "items", "annotations"])) {
         ["labels", "records", "items", "annotations"].forEach(function (key) {
-          if (Object.prototype.hasOwnProperty.call(value, key)) collectManualCandidates(value[key], identity, true, output, seen);
+          if (Object.prototype.hasOwnProperty.call(value, key)) collectManualCandidates(value[key], identity, true, output, seen, scope);
         });
         return;
       }
@@ -2840,10 +2861,11 @@
         var child = value[key];
         if (isLabelRecord(child)) {
           // An object keyed by event id is a label map, not a video map.
-          collectManualCandidates(child, identity, inheritedManual, output, seen);
+          collectManualCandidates(child, identity, inheritedManual, output, seen, scope);
         } else if (Array.isArray(child) || (child && typeof child === "object" && hasAny(child, ["labels", "manualLabels", "records", "items", "annotations"]))) {
+          if (scope && !scope({ videoKey: key })) return;
           var childIdentity = identityFrom({ videoKey: key }, identity);
-          collectManualCandidates(child, childIdentity, inheritedManual, output, seen);
+          collectManualCandidates(child, childIdentity, inheritedManual, output, seen, scope);
         }
       });
     }
@@ -2910,7 +2932,7 @@
       return null;
     }
 
-    function normalizeManualRecord(candidate, index) {
+    function normalizeManualRecord(candidate, index, allowElapsedMinutes) {
       var record = candidate.record || {};
       var identity = candidate.identity || {};
       var eventId = firstValue(record, ["eventId", "event_id", "shotId", "shot_id", "id"]);
@@ -2924,9 +2946,12 @@
         if (startValue == null) startValue = firstValue(timestamp, ["startSec", "start_sec", "start", "time"]);
         if (endValue == null) endValue = firstValue(timestamp, ["endSec", "end_sec", "end"]);
       } else if (startValue == null && timestamp != null) startValue = timestamp;
-      var startSec = manualMediaSeconds(startValue);
-      var endSec = manualMediaSeconds(endValue);
-      if (endSec == null && startSec != null && record.endSec == null && record.end_sec == null && record.endTime == null && record.end_time == null && record.end == null) endSec = null;
+      var startSec = manualMediaSeconds(startValue, allowElapsedMinutes);
+      var endSec = manualMediaSeconds(endValue, allowElapsedMinutes);
+      function invalidClock(value, parsed) {
+        return value != null && (parsed == null || !Number.isSafeInteger(Math.round(parsed * 1000)) ||
+          (typeof value === "string" && !/^\d+(?::\d+){0,2}(?:\.\d+)?$/.test(value.trim())));
+      }
       var player = firstValue(record, ["player", "playerId", "player_id", "playerIdentity", "player_identity", "hitter", "side"]);
       if (player && typeof player === "object") player = firstValue(player, ["id", "name", "label", "side"]);
       player = textValue(player);
@@ -2948,6 +2973,8 @@
         video_key: normalizedVideoKey,
         videoUrl: normalizedVideoUrl,
         video_url: normalizedVideoUrl,
+        invalidStart: invalidClock(startValue, startSec),
+        invalidEnd: invalidClock(endValue, endSec),
         startSec: startSec,
         start_sec: startSec,
         endSec: endSec,
@@ -2987,18 +3014,30 @@
       // a bucket omits a redundant URL/key on its child records.
       var inherited = identityFrom(input, { videoKey: null, videoUrl: null });
       var candidates = [];
-      collectManualCandidates(input, inherited, Array.isArray(input), candidates, []);
+      collectManualCandidates(input, inherited, Array.isArray(input), candidates, [], options.manualScope);
       var fixtureIds = fixtureEventIds(options.fixtureRows);
       var result = [];
       var positions = Object.create(null);
       candidates.forEach(function (candidate, index) {
         var record = candidate.record;
         if (explicitlyFixture(record, options, fixtureIds)) return;
+        if (options.onSavedStroke && record.source === "auto" && record.status === "accepted" &&
+            record.provenance === "suggestion" && (candidate.identity.videoKey || candidate.identity.videoUrl)) {
+          options.onSavedStroke(record);
+        }
         var manual = hasManualProvenance(record);
         if (manual === false) return;
         if (manual !== true && candidate.inheritedManual !== true && !Array.isArray(input) && !isLabelRecord(input)) return;
-        var normalized = normalizeManualRecord(candidate, index);
-        if (!videoMatches(normalized, options)) return;
+        var normalized = normalizeManualRecord(candidate, index, Boolean(options.manualScope));
+        if (options.manualScope) {
+          if (!normalized.videoKey && !normalized.videoUrl) return;
+          var excluded = [normalized.status, normalized.source, provenanceSource({ provenance: record.provenance }), record.evidence_state, record.evidenceState].some(function (value) {
+            var tag = String(value || "").toLowerCase().replace(/[ _]+/g, "-");
+            return NON_MANUAL_SOURCES[tag] || tag === "auto-accepted" || tag === "cv";
+          });
+          if (excluded) return;
+        } else if (!videoMatches(normalized, options)) return;
+        if (options.onSavedStroke) options.onSavedStroke(record, normalized);
         var key = normalized.eventId == null ? "index:" + String(index) : "event:" + normalized.eventId;
         if (positions[key] == null) {
           positions[key] = result.length;

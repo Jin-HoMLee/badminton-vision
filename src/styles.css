@@ -407,6 +407,18 @@ button:focus-visible, [tabindex]:focus-visible { outline: none; box-shadow: var(
 .bv-reviewed th, .bv-reviewed td { text-align: left; padding: var(--sp-3) 0; overflow-wrap: anywhere; }
 .bv-reviewed th { font: var(--type-ui-sm); color: var(--text-faint); }
 .bv-reviewed tr { border-bottom: 1px solid var(--border-hairline); }
+.bv-reviewed [hidden] { display: none; }
+.bv-reviewed [data-label="Manual labels"], .bv-reviewed th:nth-child(6) { text-align: right; }
+.bv-reviewed > button { margin-top: var(--sp-4); }
+.bv-reviewed [aria-expanded="true"] { color: var(--lime-400); border-color: currentColor; }
+.bv-reviewed [aria-expanded="true"] svg { transform: rotate(180deg); }
+.bv-saved-labels { list-style: none; margin: var(--sp-2) 0; padding: var(--sp-3); background: var(--ink-900); font: var(--type-body-sm); overflow-wrap: anywhere; }
+.bv-saved-labels li { display: grid; grid-template-columns: minmax(110px, 30%) 1fr auto; gap: var(--sp-1) var(--sp-4); margin: var(--sp-3) 0; padding-left: var(--sp-3); border-left: 3px solid var(--text-faint); }
+.bv-saved-labels [data-player="Player A"] { border-color: var(--player-a); }
+.bv-saved-labels [data-player="Player B"] { border-color: var(--player-b); }
+.bv-saved-labels strong { color: var(--text-primary); }
+.bv-saved-time { font: var(--type-mono); color: var(--text-muted); }
+.bv-saved-labels small { grid-column: 1 / -1; color: var(--text-muted); font: var(--type-ui-sm); }
 @media (max-width: 900px) {
   .bv-rally-export { margin-left: auto; }
 }
@@ -421,7 +433,10 @@ button:focus-visible, [tabindex]:focus-visible { outline: none; box-shadow: var(
   .bv-reviewed table, .bv-reviewed tbody, .bv-reviewed tr { display: block; }
   .bv-reviewed tr { padding: var(--sp-3) 0; }
   .bv-reviewed td { display: flex; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-1) 0; }
-  .bv-reviewed td::before { content: attr(data-label); font: var(--type-ui-sm); color: var(--text-faint); }
+  .bv-saved-labels li { grid-template-columns: 1fr 1fr; }
+  .bv-saved-time { grid-column: 1 / -1; }
+  .bv-reviewed td[colspan] { display: block; }
+  .bv-reviewed td[data-label]::before { content: attr(data-label); font: var(--type-ui-sm); color: var(--text-faint); }
 }
 .bv-block { padding: var(--sp-6); border: 1px solid var(--border-hairline); border-radius: var(--radius-lg); background: var(--surface-panel-solid); }
 .bv-block-heading { display: flex; align-items: baseline; gap: var(--sp-4); margin-bottom: var(--sp-6); }

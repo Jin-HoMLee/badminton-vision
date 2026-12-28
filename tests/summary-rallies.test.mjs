@@ -22,6 +22,7 @@ class Element {
   style = {};
   constructor(tag) { this.tag = tag; }
   appendChild(child) { this.children.push(child); }
+  replaceChild(node, previous) { this.children.splice(this.children.indexOf(previous), 1, node); }
   replaceChildren(...children) { this.children = children; }
   setAttribute(name, value) { this[name] = value; }
   addEventListener(name, fn) { this[name] = fn; }
@@ -55,7 +56,7 @@ function summary(initial = saved()) {
   const respond = () => reads.shift()(storage);
   respond();
   const button = (name = "Rallies CSV") => app.nodes.find(node => node.tag === "button" && node.text === name);
-  return { app, files, storage, respond, button, model: context.BVSummary.reviewedRallies,
+  return { app, files, storage, respond, button, model: context.BVSummary.reviewedRallies, analysis: context.BVAnalysis,
     refresh() { notify({ bvState: {} }, "local"); respond(); } };
 }
 
@@ -230,4 +231,245 @@ test("formula-like retained IDs block only Reviewed downloads without rewriting 
   doc.intervals[0].id = singles.evidence[0].id;
   page.refresh();
   assert.equal(page.button().disabled, false);
+});
+
+// Match summary: the two reviewed singles intervals and seven labels from the approved comparison.
+function comparison() {
+  const state = saved();
+  const doc = state.rallyReviewsByVideo[state.videoKey];
+  doc.intervals = doc.intervals.slice(3, 5);
+  doc.controls = [];
+  const labels = [
+    ["serve-b", "Serve", 1177.2, "B"], ["clear", "Clear", 1178.36, "A"],
+    ["drive", "Drive", 1194, "B"], ["serve-a", "Serve", 1196.592, "A"],
+    ["lift", "Lift", 1197.46, "B"], ["smash", "Smash", 1198.12, "A"], ["block", "Block", 1207.2, null, 1207.8]
+  ].map(([eventId, shot, startSec, player, endSec]) => ({ eventId, shot, startSec, player, endSec, source: "manual" }));
+  state.manualLabelsByVideo = { [state.videoKey]: labels };
+  return { state, doc, labels };
+}
+
+function manualPage(state) {
+  const page = summary(state);
+  page.storage.bvRuntimeStatus = null;
+  page.refresh();
+  const reviewed = () => page.app.nodes.find(node => node.className === "bv-reviewed");
+  const controls = () => reviewed()?.nodes.filter(node => node.tag === "button") || [];
+  const open = index => {
+    if (controls()[index]["aria-expanded"] !== "true") controls()[index].click();
+    assert.deepEqual(controls().map(node => node["aria-expanded"]), controls().map((_, i) => String(i === index)));
+    return reviewed().nodes.find(node => node.id === controls()[index]["aria-controls"]).text;
+  };
+  const csv = async name => {
+    page.button(name + " CSV").click();
+    if (name === "Rallies") page.respond();
+    return page.files.at(-1).body;
+  };
+  return { ...page, controls, open, csv };
+}
+
+test("opening video owns manual statistics, details and both shot export paths before resolving shared IDs", async () => {
+  const other = saved(doubles);
+  for (const eventId of ["drop", "smash"]) for (const reverse of [false, true]) {
+    const { state, labels } = comparison();
+    const drop = { eventId, shot: "Drop", startSec: 1199, source: "manual" };
+    const buckets = [[state.videoKey, labels], [other.videoKey, [drop]]];
+    state.manualLabelsByVideo = Object.fromEntries(reverse ? buckets.reverse() : buckets);
+    state.manualLabels = structuredClone(labels);
+    const page = manualPage(state);
+    assert.match(page.app.text, /7 manual labels/);
+    assert.match(page.open(1), /Smash/);
+    const expected = labels.map(({ eventId, shot, startSec, endSec, player }) =>
+      [state.videoUrl, eventId, startSec, endSec, shot, "", "", "", "", "", "", player, "manual"].join(","));
+    const shots = await page.csv("Shots");
+    assert.deepEqual(shots.trim().split("\n").slice(1), expected);
+    state.settings.rallyLabelerEnabled = false;
+    Object.defineProperty(state, "rallyReviewsByVideo", { get() { throw Error("disabled review read"); } });
+    page.refresh();
+    assert.equal(await page.csv("Shots"), shots);
+    const second = manualPage({ ...other, manualLabelsByVideo: state.manualLabelsByVideo });
+    assert.match(second.app.text, /1 manual label ·/);
+    assert.deepEqual((await second.csv("Shots")).trim().split("\n").slice(1), [`${other.videoUrl},${eventId},1199,,Drop,,,,,,,,manual`]);
+  }
+});
+
+test("saved legacy corrections survive conflicting identities and nonmanual evidence without changing export metadata", async () => {
+  const { state } = comparison();
+  const other = saved(doubles);
+  const record = { eventId: "legacy", shot: "Lift", startSec: 1197, player: "B", source: "manual" };
+  state.manualLabels = [record, { ...record, shot: "Smash", provenance: "manual-edit", axes: { Timing: "late" } }];
+  state.manualLabelsByVideo = {
+    [other.videoKey]: [{ ...record, eventId: "foreign-bucket", videoKey: state.videoKey, videoUrl: state.videoUrl }],
+    [state.videoKey]: [
+      { ...record, eventId: "foreign-url", videoUrl: other.videoUrl },
+      { ...record, eventId: "foreign-key", videoKey: other.videoKey, videoUrl: state.videoUrl },
+      { ...record, eventId: "automatic", source: "automatic" }, { ...record, eventId: "suggested", status: "suggested" },
+      { ...record, eventId: "accepted", source: "auto-accepted" }, { ...record, eventId: "demo", demo: true }
+    ]
+  };
+  const page = manualPage(state);
+  assert.match(page.app.text, /1 manual label ·/);
+  assert.match(page.app.text, /None/);
+  assert.match(page.open(0), /Smash/);
+  assert.deepEqual((await page.csv("Shots")).trim().split("\n").slice(1), [`${state.videoUrl},legacy,1197,,Smash,,,late,,,,B,manual-edit`]);
+});
+
+test("incomplete labels fit, overruns stay apart, and correcting or undoing a boundary never rewrites labels or Rallies CSV", async () => {
+  const { state, doc, labels } = comparison();
+  const original = structuredClone(labels);
+  const page = manualPage(state);
+  const counts = () => page.controls().map(node => node.text);
+  assert.deepEqual(counts(), ["2 labels", "3 labels", "Not grouped (2)"]);
+  assert.ok(page.controls().every(node => node["aria-expanded"] === "false"));
+  assert.match(page.open(0), /Player BServe19:37.200Player AClear19:38.360/);
+  assert.match(page.open(1), /Serve19:56.592.*Lift19:57.460.*Smash19:58.120/);
+  assert.match(page.open(2), /Drive19:54.000Outside.*Player unknownBlock20:07.200 – 20:07.800Ends after.*005/);
+  assert.match(page.app.text, /17\.908/);
+  assert.equal(await page.csv("Rallies"), "rally_id,start_sec,end_sec,shot_count,winner,lose_reason,highlight_index,aggregate_confidence\nbwf-ws-2026:rally-004,1177.000,1184.000,,,,,\nbwf-ws-2026:rally-005,1196.592,1207.500,,,,,\n");
+  doc.intervals[1].corrected.start = 1191;
+  page.refresh();
+  assert.deepEqual(counts(), ["2 labels", "4 labels", "Not grouped (1)"]);
+  doc.intervals[1].corrected.start = 1196.592;
+  page.refresh();
+  assert.deepEqual(labels, original);
+  labels.at(-1).endSec = 1207.4;
+  page.refresh();
+  assert.match(page.open(1), /Block20:07.200 – 20:07.400/);
+  assert.match(page.app.text, /17\.908/);
+  labels.at(-1).endSec = 1207.5;
+  page.refresh();
+  assert.match(page.open(1), /Block20:07.200 – 20:07.500/);
+  assert.equal(labels.at(-1).endSec, 1207.5);
+  assert.doesNotMatch(page.open(2), /Block/);
+  doc.intervals[1].action = "unresolved";
+  page.refresh();
+  assert.equal(page.controls().length, 0);
+  assert.match(page.app.text, /Provisional totals/);
+});
+
+test("touching, added and removed rallies use stable start order and keep invalid labels separate", () => {
+  const { state, doc, labels } = comparison();
+  const added = labeler.addInterval(labeler.normalizeDocument(doc), 1184, 1191, { ...doc.intervals[0], id: "added" });
+  state.rallyReviewsByVideo[state.videoKey] = added;
+  labels.push({ eventId: "point", startSec: 1184 }, { eventId: "tie", shot: "Lift", startSec: 1184 },
+    { eventId: "missing", shot: "Net" }, { eventId: "bad", shot: "Clear", startSec: 1185, endSec: "bad" },
+    { eventId: "backwards", shot: "Drive", startSec: 1186, endSec: 1185 });
+  const page = manualPage(state);
+  assert.match(page.open(1), /Player unknownUnclassified19:44.000.*Lift19:44.000/);
+  assert.match(page.open(3), /Clear.*Invalid.*Drive.*Invalid.*Net.*Missing/);
+  added.intervals[1].action = "removal";
+  page.refresh();
+  assert.match(page.open(2), /Lift19:44.000Outside/);
+  state.manualLabelsByVideo[state.videoKey] = [];
+  page.refresh();
+  assert.equal(page.controls().length, 0);
+});
+
+// Summary review regressions: preserve current storage, separate evidence sources and keep a press live.
+test("current label store wins over retained legacy stores after an edit or deletion", async () => {
+  const { state, labels } = comparison();
+  const old = [{ ...labels[5], shot: "Drop" }];
+  state.labelsByVideo = { [state.videoKey]: old };
+  state.manualLabelStore = { videos: { [state.videoKey]: old } };
+  const page = manualPage(state);
+  assert.match(page.open(1), /Smash/);
+  labels.length = 0;
+  page.refresh();
+  assert.match(page.app.text, /0 manual labels/);
+  assert.equal((await page.csv("Shots")).trim().split("\n").length, 1);
+  delete state.manualLabelsByVideo;
+  page.refresh();
+  assert.match(page.open(0), /Drop/);
+});
+
+test("switching active videos retains the opening bucket without foreign flat or runtime strokes", async () => {
+  const { state } = comparison();
+  const page = manualPage(state);
+  const other = saved(doubles);
+  const drop = { eventId: "smash", shot: "Drop", startSec: 1198 };
+  Object.assign(state, { videoKey: other.videoKey, videoUrl: other.videoUrl, manualLabels: [drop] });
+  page.storage.bvRuntimeStatus = { videoKey: other.videoKey, result: { strokeEvents: [{ ...drop, eventId: "foreign" }] } };
+  page.refresh();
+  assert.equal(page.controls().length, 0);
+  assert.match(page.app.text, /7 manual labels/);
+  const shots = await page.csv("Shots");
+  assert.match(shots, /smash,1198.12,,Smash/);
+  assert.doesNotMatch(shots, /Drop/);
+});
+
+test("accepted suggestions remain only in Shots CSV with their provenance", async () => {
+  const { state, labels } = comparison();
+  labels.push({ eventId: "accepted", shot: "Push", startSec: 1199, endSec: 1200, source: "auto", status: "accepted", provenance: "suggestion" });
+  const page = manualPage(state);
+  assert.match(await page.csv("Shots"), /,accepted,1199,1200,Push,,,,,,,,suggestion\n/);
+  assert.match(page.app.text, /7 manual labels/);
+  assert.doesNotMatch(page.open(1), /Push/);
+});
+
+test("imported automatic records do not replace manual IDs or inflate totals", async () => {
+  const { state, labels } = comparison();
+  labels.push({ ...labels[5], shot: "Drop", provenance: "auto-accepted" }, { ...labels[5], eventId: "model", provenance: "cv" });
+  const page = manualPage(state);
+  assert.match(page.app.text, /7 manual labels/);
+  assert.match(page.open(1), /Smash/);
+  assert.doesNotMatch(await page.csv("Shots"), /Drop/);
+});
+
+test("elapsed minutes are valid after one hour without permitting invalid seconds or hour components", async () => {
+  const { state, labels } = comparison();
+  labels.splice(0, labels.length, { eventId: "late", shot: "Clear", time: "60:01.000" },
+    { eventId: "invalid", shot: "Block", time: "60:60" }, { eventId: "minutes", shot: "Drive", time: "1:60:01" });
+  const page = manualPage(state);
+  assert.match(page.open(0), /Clear1:00:01.000Outside.*BlockTime unknownInvalid.*DriveTime unknownInvalid/);
+  assert.match(await page.csv("Shots"), /,late,3601,,Clear/);
+});
+
+test("unrelated updates keep the pressed disclosure mounted until release", () => {
+  const { state } = comparison();
+  const page = manualPage(state);
+  const pressed = page.controls()[2];
+  page.storage.bvRuntimeStatus = { phase: "fallback" };
+  page.refresh();
+  assert.ok(page.controls()[2] === pressed);
+  pressed.click();
+  assert.equal(pressed["aria-expanded"], "true");
+  assert.match(page.app.text, /Local analysis fallback/);
+});
+
+test("reviewed label counts explain partial shot coverage only with the breakdown", () => {
+  const { state, labels } = comparison();
+  const page = manualPage(state);
+  assert.match(page.app.text, /Saved labels may cover only some shots/);
+  labels.length = 0;
+  page.refresh();
+  assert.doesNotMatch(page.app.text, /Saved labels may cover only some shots/);
+});
+
+test("elapsed minutes in Match summary do not change overlay import duplicate detection", () => {
+  const { analysis } = summary();
+  const imported = analysis.normalizeImportedShots([{ eventId: "late", shot: "Clear", startSec: "60:01.000" }], {
+    existing: [{ eventId: "earlier", shot: "Clear", startSec: 3601 }]
+  });
+  assert.equal(imported.imported, 1);
+  assert.equal(imported.records[0].startSec, null);
+});
+
+test("mixed manual and accepted Shots CSV ties keep saved order", async () => {
+  const { state, labels } = comparison();
+  labels.splice(1, 0, { eventId: "return", shot: "Lift", startSec: 1177.2, source: "auto", status: "accepted", provenance: "suggestion" });
+  const page = manualPage(state);
+  const ids = (await page.csv("Shots")).trim().split("\n").slice(1).map(row => row.split(",")[1]);
+  assert.deepEqual(ids, labels.map(label => label.eventId));
+});
+
+test("malformed runtime strokes cannot prevent opt-out or hide valid shot rows", async () => {
+  const { state } = comparison();
+  const page = manualPage(state);
+  page.open(0);
+  state.settings.rallyLabelerEnabled = false;
+  page.storage.bvRuntimeStatus = { result: { strokeEvents: [null, "invalid", { eventId: "runtime", shot: "Drop", startSec: 1193 }] } };
+  page.refresh();
+  assert.doesNotMatch(page.app.text, /Reviewed rallies/);
+  const rows = (await page.csv("Shots")).trim().split("\n").slice(1);
+  assert.equal(rows.length, 8);
+  assert.match(rows[2], /,runtime,1193,1193.4,Drop/);
 });
