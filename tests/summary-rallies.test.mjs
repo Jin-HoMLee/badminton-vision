@@ -231,3 +231,130 @@ test("formula-like retained IDs block only Reviewed downloads without rewriting 
   page.refresh();
   assert.equal(page.button().disabled, false);
 });
+
+// Match summary: the two reviewed singles intervals and seven labels from the approved comparison.
+function comparison() {
+  const state = saved();
+  const doc = state.rallyReviewsByVideo[state.videoKey];
+  doc.intervals = doc.intervals.slice(3, 5);
+  doc.controls = [];
+  const labels = [
+    ["serve-b", "Serve", 1177.2, "B"], ["clear", "Clear", 1178.36, "A"],
+    ["drive", "Drive", 1194, "B"], ["serve-a", "Serve", 1196.592, "A"],
+    ["lift", "Lift", 1197.46, "B"], ["smash", "Smash", 1198.12, "A"], ["block", "Block", 1207.2, null, 1207.8]
+  ].map(([eventId, shot, startSec, player, endSec]) => ({ eventId, shot, startSec, player, endSec, source: "manual" }));
+  state.manualLabelsByVideo = { [state.videoKey]: labels };
+  return { state, doc, labels };
+}
+
+function manualPage(state) {
+  const page = summary(state);
+  page.storage.bvRuntimeStatus = null;
+  page.refresh();
+  const reviewed = () => page.app.nodes.find(node => node.className === "bv-reviewed");
+  const controls = () => reviewed()?.nodes.filter(node => node.tag === "button") || [];
+  const open = index => {
+    if (controls()[index]["aria-expanded"] !== "true") controls()[index].click();
+    assert.deepEqual(controls().map(node => node["aria-expanded"]), controls().map((_, i) => String(i === index)));
+    return reviewed().nodes.find(node => node.id === controls()[index]["aria-controls"]).text;
+  };
+  const csv = async name => {
+    page.button(name + " CSV").click();
+    if (name === "Rallies") page.respond();
+    return page.files.at(-1).body;
+  };
+  return { ...page, controls, open, csv };
+}
+
+test("opening video owns manual statistics, details and both shot export paths before resolving shared IDs", async () => {
+  const other = saved(doubles);
+  for (const eventId of ["drop", "smash"]) for (const reverse of [false, true]) {
+    const { state, labels } = comparison();
+    const drop = { eventId, shot: "Drop", startSec: 1199, source: "manual" };
+    const buckets = [[state.videoKey, labels], [other.videoKey, [drop]]];
+    state.manualLabelsByVideo = Object.fromEntries(reverse ? buckets.reverse() : buckets);
+    state.manualLabels = structuredClone(labels);
+    const page = manualPage(state);
+    assert.match(page.app.text, /7 manual labels/);
+    assert.match(page.open(1), /Smash/);
+    const expected = labels.map(({ eventId, shot, startSec, endSec, player }) =>
+      [state.videoUrl, eventId, startSec, endSec, shot, "", "", "", "", "", "", player, "manual"].join(","));
+    const shots = await page.csv("Shots");
+    assert.deepEqual(shots.trim().split("\n").slice(1), expected);
+    state.settings.rallyLabelerEnabled = false;
+    Object.defineProperty(state, "rallyReviewsByVideo", { get() { throw Error("disabled review read"); } });
+    page.refresh();
+    assert.equal(await page.csv("Shots"), shots);
+    const second = manualPage({ ...other, manualLabelsByVideo: state.manualLabelsByVideo });
+    assert.match(second.app.text, /1 manual label ·/);
+    assert.deepEqual((await second.csv("Shots")).trim().split("\n").slice(1), [`${other.videoUrl},${eventId},1199,,Drop,,,,,,,,manual`]);
+  }
+});
+
+test("saved legacy corrections survive conflicting identities and nonmanual evidence without changing export metadata", async () => {
+  const { state } = comparison();
+  const other = saved(doubles);
+  const record = { eventId: "legacy", shot: "Lift", startSec: 1197, player: "B", source: "manual" };
+  state.manualLabels = [record, { ...record, shot: "Smash", provenance: "manual-edit", axes: { Timing: "late" } }];
+  state.manualLabelsByVideo = {
+    [other.videoKey]: [{ ...record, videoKey: state.videoKey, videoUrl: state.videoUrl }],
+    [state.videoKey]: [{ ...record, videoUrl: other.videoUrl }, { ...record, videoKey: other.videoKey, videoUrl: state.videoUrl },
+      { ...record, source: "automatic" }, { ...record, status: "suggested" }, { ...record, source: "auto-accepted" }, { ...record, demo: true }]
+  };
+  const page = manualPage(state);
+  assert.match(page.app.text, /1 manual label ·/);
+  assert.match(page.app.text, /None/);
+  assert.match(page.open(0), /Smash/);
+  assert.deepEqual((await page.csv("Shots")).trim().split("\n").slice(1), [`${state.videoUrl},legacy,1197,,Smash,,,late,,,,B,manual-edit`]);
+});
+
+test("incomplete labels fit, overruns stay apart, and correcting or undoing a boundary never rewrites labels or Rallies CSV", async () => {
+  const { state, doc, labels } = comparison();
+  const original = structuredClone(labels);
+  const page = manualPage(state);
+  const counts = () => page.controls().map(node => node.text);
+  assert.deepEqual(counts(), ["2 labels", "3 labels", "Not grouped (2)"]);
+  assert.ok(page.controls().every(node => node["aria-expanded"] === "false"));
+  assert.match(page.open(0), /Player BServe19:37.200Player AClear19:38.360/);
+  assert.match(page.open(1), /Serve19:56.592.*Lift19:57.460.*Smash19:58.120/);
+  assert.match(page.open(2), /Drive19:54.000Outside.*Player unknownBlock20:07.200 – 20:07.800Ends after.*005/);
+  assert.match(page.app.text, /17\.908/);
+  assert.equal(await page.csv("Rallies"), "rally_id,start_sec,end_sec,shot_count,winner,lose_reason,highlight_index,aggregate_confidence\nbwf-ws-2026:rally-004,1177.000,1184.000,,,,,\nbwf-ws-2026:rally-005,1196.592,1207.500,,,,,\n");
+  doc.intervals[1].corrected.start = 1191;
+  page.refresh();
+  assert.deepEqual(counts(), ["2 labels", "4 labels", "Not grouped (1)"]);
+  doc.intervals[1].corrected.start = 1196.592;
+  page.refresh();
+  assert.deepEqual(labels, original);
+  labels.at(-1).endSec = 1207.4;
+  page.refresh();
+  assert.match(page.open(1), /Block20:07.200 – 20:07.400/);
+  assert.match(page.app.text, /17\.908/);
+  labels.at(-1).endSec = 1207.5;
+  page.refresh();
+  assert.match(page.open(1), /Block20:07.200 – 20:07.500/);
+  assert.equal(labels.at(-1).endSec, 1207.5);
+  assert.doesNotMatch(page.open(2), /Block/);
+  doc.intervals[1].action = "unresolved";
+  page.refresh();
+  assert.equal(page.controls().length, 0);
+  assert.match(page.app.text, /Provisional totals/);
+});
+
+test("touching, added and removed rallies use stable start order and keep invalid labels separate", () => {
+  const { state, doc, labels } = comparison();
+  const added = labeler.addInterval(labeler.normalizeDocument(doc), 1184, 1191, { ...doc.intervals[0], id: "added" });
+  state.rallyReviewsByVideo[state.videoKey] = added;
+  labels.push({ eventId: "point", startSec: 1184 }, { eventId: "tie", shot: "Lift", startSec: 1184 },
+    { eventId: "missing", shot: "Net" }, { eventId: "bad", shot: "Clear", startSec: 1185, endSec: "bad" },
+    { eventId: "backwards", shot: "Drive", startSec: 1186, endSec: 1185 });
+  const page = manualPage(state);
+  assert.match(page.open(1), /Player unknownUnclassified19:44.000.*Lift19:44.000/);
+  assert.match(page.open(3), /Clear.*Invalid.*Drive.*Invalid.*Net.*Missing/);
+  added.intervals[1].action = "removal";
+  page.refresh();
+  assert.match(page.open(2), /Lift19:44.000Outside/);
+  state.manualLabelsByVideo[state.videoKey] = [];
+  page.refresh();
+  assert.equal(page.controls().length, 0);
+});

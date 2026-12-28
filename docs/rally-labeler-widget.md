@@ -287,6 +287,21 @@ count. Zero retained intervals does not mean there was no play. While review
 is unfinished, provisional totals count only resolved, fully evidenced active
 intervals. Overlaps or contradictory controls suppress those totals.
 
+After completing the review, open a **Manual labels** count with a click,
+Enter or Space. One list opens at a time, in video time order. **None** means
+no matching saved labels, not no shots. The column needs both retained rallies
+and saved labels. **Not grouped** below the table explains any remaining labels.
+Together the lists account for Total labels. Even with review off, manual
+statistics and the manual rows in Shots CSV use only the opening video's saved
+labels. Corrections replace the same event, never an event from another video.
+
+A label starts inside a retained rally from its corrected start up to but not
+including its end, to the millisecond. A missing end is a point. The final shot
+ends with the rally, but the latest saved label can end earlier if labeling
+is incomplete. A label ending later is inconsistent and appears only under
+Not grouped, as do missing or invalid times and starts outside retained ranges.
+The summary neither adjusts times nor fills in missing shots.
+
 **Rallies CSV** shows the selected source and downloadable row count. Reviewed
 is the default with review on. The review must pass the same completion check
 as verified JSON and retain at least one rally. The list and CSV use corrected
