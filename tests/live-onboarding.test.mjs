@@ -4612,3 +4612,58 @@ test("score board uses the live playhead rather than a delayed frame", async () 
   live.mediaFrame(1185);
   assert.match(panel().querySelector('[data-score-game="3"]').getAttribute("aria-label"), /Side A 20, Side B 20/);
 });
+
+// A game jump must reveal a folded score draft instead of silently consuming the click.
+test("folded score draft reopens on a game jump without seeking", async () => {
+  const { live, panel, edit, side } = await scoredEditor();
+  edit();
+  panel().querySelector('[data-action="fold-timeline"]').click();
+  assert.equal(side(), null);
+  const time = live.video.currentTime;
+  panel().querySelector('[data-score-game="3"]').click();
+  assert.equal(side()?.value, "19");
+  assert.equal(panel().querySelector('[aria-label="Game"]').focused, true);
+  assert.match(textOf(panel()), /Save or cancel the score first/);
+  assert.equal(live.video.currentTime, time);
+});
+
+// Redo owns only the added point and links retired by this specific timeline undo.
+test("added score and untouched links return on redo without reverting intervening edits", async () => {
+  const { live, panel, press } = await scoredEditor();
+  live.video.currentTime = 1187;
+  press("Add missing rally");
+  const editor = panel().querySelector("[data-bso-rally-editor]");
+  editor.querySelector("[data-bso-rally-comment]").value = "Short rally between the two recorded serves.";
+  editor.querySelector("[data-bso-rally-verifier]").value = "Coach";
+  editor.querySelector("[data-bso-rally-date]").value = "2026-09-20";
+  press("Save addition");
+  press("B won");
+  const select = index => {
+    const picker = panel().querySelector('[aria-label="Select rally"]');
+    picker.value = picker.children[index].getAttribute("value");
+    picker.dispatchEvent({ type: "change", target: picker });
+  };
+  const twice = action => {
+    for (let i = 0; i < 2; i++) panel().querySelector(`[data-bso-rally-${action}]`).click();
+  };
+  select(2);
+  press("A won");
+  twice("undo");
+  assert.match(textOf(panel()), /Check score/);
+  select(0);
+  press("Let");
+  twice("redo");
+  select(1);
+  assert.equal(buttonWithText(panel(), "B won").getAttribute("aria-pressed"), "true");
+  select(2);
+  assert.match(textOf(panel()), /Game 3 · 20–21/);
+  twice("undo");
+  press("Set score");
+  press("Reset score and result");
+  twice("redo");
+  assert.match(textOf(panel()), /Suggested/);
+  assert.equal(buttonWithText(panel(), "A won").getAttribute("aria-pressed"), "false");
+  twice("undo");
+  press("Add missing rally");
+  assert.equal(live.storageWrites.at(-1).bvState.scoresByVideo[live.storageWrites.at(-1).bvState.videoKey].entries.length, 1);
+});

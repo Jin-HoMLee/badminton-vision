@@ -2354,8 +2354,10 @@
       }
     }
     from.pop();
-    to.push(historyEntry(rallyDocument, target.replacement));
-    if (setRallyDocument(target.document, { history: false, replacement: target.replacement, scores: target.scores, notice: notice })) render();
+    var inverse = historyEntry(rallyDocument, target.replacement);
+    to.push(inverse);
+    if (setRallyDocument(target.document, { history: false, replacement: target.replacement, scores: target.scores,
+      retired: target.retired, inverse: inverse, notice: notice })) render();
   }
   function undoRallyEdit() { applyRallyHistory(rallyUndoStack, rallyRedoStack, "Undid the last rally edit."); }
   function redoRallyEdit() { applyRallyHistory(rallyRedoStack, rallyUndoStack, "Redid the rally edit."); }
@@ -4092,10 +4094,23 @@
     // Undoing an addition frees its generated ID for reuse. Do not retain
     // either a result or an incoming reference to that retired identity.
     var ids = new Set(doc.intervals.map(function (item) { return item.id; }));
-    var entries = rallyApi.scoreEntries(doc, book).filter(function (entry) { return ids.has(entry.id); });
-    putScores(Object.assign({}, book, { entries: entries.map(function (entry) {
-      return entry.from && !ids.has(entry.from) ? Object.assign({}, entry, { from: "" }) : entry;
-    }) }));
+    var entries = new Map();
+    var retired = [];
+    rallyApi.scoreEntries(doc, book).forEach(function (entry) {
+      var kept = entry;
+      if (!ids.has(entry.id)) kept = null;
+      else if (entry.from && !ids.has(entry.from)) kept = Object.assign({}, entry, { from: "" });
+      if (kept !== entry) retired.push({ entry: entry, kept: kept });
+      if (kept) entries.set(entry.id, kept);
+    });
+    if (options.inverse) options.inverse.retired = retired;
+    // Redo may reconnect a detached link, but never replace a new manual
+    // score or resurrect a link explicitly reset while the rally was absent.
+    (options.retired || []).forEach(function (change) {
+      var current = entries.get(change.entry.id) || null;
+      if (JSON.stringify(current) === JSON.stringify(change.kept)) entries.set(change.entry.id, change.entry);
+    });
+    putScores(Object.assign({}, book, { entries: Array.from(entries.values()) }));
   }
   function scoreAction(label, icon, run, pressed) {
     return ui.button(label, { icon: icon, size: "sm", compact: true, ariaLabel: label, pressed: pressed, onClick: run });
@@ -4135,7 +4150,6 @@
     return rallyBase ? "Save or cancel timing before jumping." : "";
   }
   function goToScore(row) {
-    if (scoreForm && !scoreForm.find) { root.querySelector('[aria-label="Game"]')?.focus(); return; }
     if (rallyBase || rallyGesture || failedMatches.has(activeVideoKey) || activeVideoKey !== currentVideoKey() || !scoreRows.includes(row) || protectDraft()) return;
     scoreForm = null;
     timelineOpen = true;
