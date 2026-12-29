@@ -84,10 +84,16 @@ extension internals from a page console.
 
 The toolbar action and native action popup are outside page CDP. They cannot
 be clicked by `chrome-devtools-axi`; use the normal toolbar action as the one
-manual step. The popup also recovers the common install/reload boundary: if the
-open YouTube tab has no content-script receiver, it injects the single guarded
-`content.bundle.js` entrypoint before delivering the action. After either a clean
-load or recovery on an already-open tab, the disconfirming check is exactly one
+manual step. On a paused watch page with inference off, choose **Label it
+myself**. The popup should close without a connection warning and leave one
+**Manual labeling** panel over the video. Close the panel and repeat. The video
+clock should not move.
+
+Repeat with a watch tab opened before installation. Only a missing receiver
+triggers injection of the guarded `content.bundle.js` and one retry with the
+same request ID. The popup waits for the content script to apply the action
+after its storage read. A closed message port or failed injection should leave
+the warning visible. After either a clean load or recovery, check for exactly one
 `[data-badminton-vision]` host, one shadow overlay root, and one court-seeding
 layer when setup is active; duplicate hosts/layers indicate a failed run. If
 that injection is denied, manually reload the same YouTube tab and click the
