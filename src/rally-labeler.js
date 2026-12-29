@@ -782,6 +782,93 @@
     });
   }
 
+  function scoreEntries(doc, book) {
+    if (!doc.source.videoKey || book?.videoKey !== doc.source.videoKey || book.review !== doc.source.id || !Array.isArray(book.entries)) return [];
+    return book.entries.filter(function (entry) { return entry && typeof entry.id === "string"; });
+  }
+
+  function validPair(pair) {
+    return Array.isArray(pair) && pair.length === 2 && pair.every(function (n) { return Number.isSafeInteger(n) && n >= 0; });
+  }
+
+  // Store the predecessor, never its computed score. Walk every interval, including
+  // tombstones and unresolved proposals: filtering first would bridge a gap.
+  function scoreRows(doc, book, rule) {
+    var entries = new Map(scoreEntries(doc, book).map(function (entry) { return [entry.id, entry]; }));
+    var eligible = new Set(shotRows(doc, true).map(function (row) { return row.rally_id; }));
+    var previous, lastGame = 0;
+    return doc.intervals.map(function (item, index) {
+      var bounds = effectiveBounds(item), entry = entries.get(item.id);
+      var row = { id: item.id, number: index + 1, bounds: bounds, eligible: eligible.has(item.id),
+        game: null, before: null, result: null, after: null, hint: null, stale: false };
+      if (entry) {
+        row.stale = !row.eligible || entry.start !== bounds.startSec || entry.end !== bounds.endSec ||
+          !(entry.game == null || Number.isSafeInteger(entry.game) && entry.game > 0 && entry.game >= lastGame) ||
+          ![null, "A", "B", "let"].includes(entry.result) ||
+          (entry.before != null && (!entry.game || !validPair(entry.before)));
+        if (!row.stale) {
+          row.result = entry.result;
+          if (entry.from != null) {
+            row.stale = !previous?.after || previous.id !== entry.from || previous.game !== entry.game || !entry.result;
+            if (!row.stale) row.before = previous.after;
+          } else row.before = entry.before || null;
+          if (!row.stale) row.game = entry.game;
+        }
+      } else if (row.eligible && rule !== "blank" && previous?.after) {
+        row.hint = previous.after;
+        row.hintGame = previous.game;
+        row.predecessor = previous.id;
+      }
+      if (row.before && row.result) {
+        row.after = [row.before[0] + Number(row.result === "A"), row.before[1] + Number(row.result === "B")];
+      }
+      if (row.game) lastGame = row.game;
+      previous = row;
+      return row;
+    });
+  }
+
+  function recordScore(doc, book, id, change, rule) {
+    var rows = scoreRows(doc, book, rule);
+    var row = rows.find(function (item) { return item.id === id; });
+    if (!row?.eligible) throw new Error("Check this rally first.");
+    var entries = scoreEntries(doc, book);
+    var old = entries.find(function (entry) { return entry.id === id; });
+    entries = entries.filter(function (entry) { return entry.id !== id; });
+    var next = { videoKey: doc.source.videoKey, review: doc.source.id, entries: entries };
+    if (change.reset) return next;
+    var result = change.result === undefined ? row.result : change.result;
+    if (![null, "A", "B", "let"].includes(result)) throw new Error("Choose a side or Let.");
+    var entry = { id: id, start: row.bounds.startSec, end: row.bounds.endSec, result: result, game: null };
+    if (change.game !== undefined) {
+      if (!Number.isSafeInteger(change.game) || change.game < 1) throw new Error("Enter a game number.");
+      if (change.before !== null && !validPair(change.before)) throw new Error("Enter both scores or choose Unknown.");
+      entry.game = change.game;
+      entry.before = change.before;
+    } else if (row.stale) throw new Error("Set the score again or reset this rally’s score.");
+    else if (old) {
+      if (old.from && !result) return next;
+      entry = Object.assign({}, old, { result: result });
+    } else if (row.hint && result) {
+      entry.game = row.hintGame;
+      entry.from = row.predecessor;
+    }
+    if (entry.game && rows.some(function (other) {
+      return other.game && (other.number < row.number && other.game > entry.game || other.number > row.number && other.game < entry.game);
+    })) throw new Error("Keep the games in order.");
+    if (entry.game || result) entries.push(entry);
+    return next;
+  }
+
+  function scoreAt(rows, game, time) {
+    var score = null;
+    rows.forEach(function (row) {
+      if (row.game !== game || !row.before || row.bounds.startSec > time) return;
+      score = time >= row.bounds.endSec && row.after ? row.after : row.before;
+    });
+    return score;
+  }
+
   function addEstimate(documentValue, candidate) {
     if (!candidate || !candidate.ok) throw new TypeError("A completed synchronized estimate is required");
     var next = clone(documentValue);
@@ -816,6 +903,10 @@
     removeControl: removeControl,
     reviewControl: reviewControl,
     shotRows: shotRows,
+    scoreEntries: scoreEntries,
+    scoreRows: scoreRows,
+    recordScore: recordScore,
+    scoreAt: scoreAt,
     completion: completion,
     missingMetadataFields: missingMetadataFields,
     serialize: serialize,

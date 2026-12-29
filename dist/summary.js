@@ -94,6 +94,7 @@
     var status = api.completion(doc);
     model.range = doc.source.reviewWindow;
     model.complete = status.complete;
+    model.scores = api.scoreRows(doc, raw.scoresByVideo?.[videoKey]);
     model.checkable = api.shotRows(doc, true, status);
     model.intervalIds = doc.intervals.map(function (item) { return item.id; });
     model.pending = status.unresolved.length;
@@ -244,7 +245,7 @@
     disclosures.set(key, { button: button, panel: panel });
     return button;
   }
-  function labelDisclosure(items, rallyId) {
+  function labelDisclosure(items, rallyId, columns) {
     var key = rallyId == null ? "apart" : "row:" + rallyId;
     var id = "saved-labels-" + disclosures.size;
     var count = items.length + (items.length === 1 ? " label" : " labels");
@@ -263,7 +264,7 @@
         ui.el("span", { className: "bv-saved-time" }, [clock]), item.reason ? ui.el("small", {}, [item.reason]) : null
       ]);
     }));
-    var panel = rallyId == null ? list : ui.el("tr", {}, [ui.el("td", { colspan: 6 }, [list])]);
+    var panel = rallyId == null ? list : ui.el("tr", {}, [ui.el("td", { colspan: columns }, [list])]);
     var button = disclosureButton(key, id, rallyId == null ? title : count, panel, title);
     return { button: button, panel: panel };
   }
@@ -314,12 +315,39 @@
       ui.button("Edit labels", { icon: "pencil", size: "sm", onClick: edit })
     ]);
   }
+  var gameScope = null;
+  function selectGame(row) {
+    gameScope = row ? row.game : null;
+    selectedReturn = selectedSide = checkNotice = "";
+    patternPage = 0;
+    reviewSnapshot = null;
+    render();
+  }
+  function gameReview(model, scores) {
+    function included(row) { return scores.get(row.rally_id)?.game === gameScope; }
+    var kept = model.checkable.filter(included);
+    var durations = kept.map(function (row) { return Math.round(row.end_sec * 1000) - Math.round(row.start_sec * 1000); });
+    var total = durations.reduce(function (a, b) { return a + b; }, 0);
+    return Object.assign({}, model, { checkable: kept, rows: model.rows.filter(included), count: kept.length,
+      totals: model.totals && kept.length ? { total: total, mean: Math.round(total / kept.length), longest: Math.max.apply(null, durations) } : null });
+  }
   function reviewedBlock(model, records) {
     if (!model) return null;
     var time = window.BVRallyLabeler.formatSeconds;
     var meta = openingKey || "Video unavailable";
     if (model.range) meta += " · Editor range " + time(model.range.startSec) + " – " + time(model.range.endSec);
     var details = [];
+    var scores = new Map((model.scores || []).map(function (row) { return [row.id, row]; }));
+    var scored = model.scores?.some(function (row) { return row.game || row.result || row.stale; });
+    if (!model.scores?.some(function (row) { return row.game && row.game === gameScope; })) gameScope = null;
+    if (model.scores?.some(function (row) { return row.game; })) {
+      var board = ui.scoreBoard(model.scores, null, selectGame, gameScope);
+      var all = ui.button("Match", { icon: "list", pressed: !gameScope, onClick: function () { selectGame(null); } });
+      patternControls.set("game-all", all);
+      Array.from(board.children).slice(1).forEach(function (control) { patternControls.set("game-" + control.getAttribute("data-score-game"), control); });
+      details.push(ui.el("div", { className: "bv-score-line" }, [board, all]));
+      if (gameScope) model = gameReview(model, scores);
+    }
     if (model.reason) details.push(ui.el("p", { role: "status" }, [
       model.pending ? model.pending + " pending · " : "", model.reason
     ]));
@@ -339,12 +367,18 @@
       var actions = { approve: "Approved", correction: "Corrected", addition: "Added" };
       var labels = ["Rally", "Start", "End", "Duration", "Review"];
       details.push(patterns(breakdown.groups));
+      if (scored) labels.push("Score at serve");
       if (records.length) labels.push("Manual labels");
       var body = [];
       model.rows.forEach(function (row, i) {
         var cells = [row.rally_id, time(row.start_sec), time(row.end_sec), seconds(row.duration) + " s", actions[row.action]];
+        if (scored) {
+          var score = scores.get(row.rally_id);
+          var result = score.result === "let" ? "Let" : score.result ? score.result + " won" : "";
+          cells.push(score.stale ? "Check score" : [score.game ? "Game " + score.game : "", score.before?.join("–"), result].filter(Boolean).join(" · ") || "–");
+        }
         var items = breakdown.groups[i].items;
-        var disclosure = items && items.length ? labelDisclosure(items, row.rally_id) : null;
+        var disclosure = items && items.length ? labelDisclosure(items, row.rally_id, labels.length) : null;
         if (records.length) cells.push(disclosure ? disclosure.button : "None");
         body.push(ui.el("tr", {}, cells.map(function (cell, index) { return ui.el("td", { "data-label": labels[index] }, [cell]); })));
         var tr = body[body.length - 1];
@@ -356,7 +390,7 @@
         ui.el("thead", {}, [ui.el("tr", {}, labels.map(function (label) { return ui.el("th", { scope: "col" }, [label]); }))]),
         ui.el("tbody", {}, body)
       ]));
-      if (breakdown.apart.length) {
+      if (!gameScope && breakdown.apart.length) {
         var apart = labelDisclosure(breakdown.apart, null);
         details.push(apart.button, apart.panel);
       }

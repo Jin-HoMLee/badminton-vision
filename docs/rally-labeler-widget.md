@@ -20,6 +20,8 @@ video-local. Review documents are stored in
 `bvState.rallyReviewsByVideo[videoKey]`, using the same
 `BVState.videoKeyForUrl` identity as manual labels.
 
+Manual point marks live separately in `bvState.scoresByVideo[videoKey]`, guarded by the same match version. Each mark names the review, interval and effective times. Linked marks refer to the preceding interval, not a row number. See [Find a rally by score](manual-labeling.md#find-a-rally-by-score).
+
 The switch controls only the separate panel. Neither opening the player timeline nor viewing the summary turns it on.
 
 ### Add latest estimate
@@ -55,7 +57,7 @@ The widget uses the content script's existing video discovery, replacement, SPA
 navigation, rendered-video anchoring, and media-time updates. The blue playhead
 tracks the active `HTMLVideoElement.currentTime`. In either timeline, clicking a
 retained rally bar seeks to its start. Clicking or dragging the playhead or
-empty track seeks to the chosen time. Only these actions assign `currentTime`.
+empty track seeks to the chosen time. The Match editor also reuses the bar seek for deliberate game-column and **Go to serve** jumps. Only these actions assign `currentTime`.
 Selecting a shot or returning from Match summary never seeks. Neither panel
 changes `paused`, `muted`, `playbackRate`, `src`, player
 geometry, or player styles. Play, pause, rate, theater, and fullscreen remain
@@ -290,7 +292,7 @@ After completing the review, open a **Manual labels** count with a click,
 Enter or Space. One list opens at a time, in video time order. **None** means
 no matching saved labels, not no shots. The column needs both retained rallies
 and saved labels. **Not grouped** below the table explains any remaining labels.
-Together the lists account for Total labels. Even with review off, manual
+In **Match**, the lists together account for Total labels. Selecting a game hides other rallies, unscored rallies and **Not grouped**. Manual totals and CSV exports still cover the whole match. Even with review off, manual
 statistics and the manual rows in Shots CSV use only the opening video's saved
 labels. Corrections replace the same event, never an event from another video.
 
