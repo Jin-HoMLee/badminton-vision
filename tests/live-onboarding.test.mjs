@@ -2676,7 +2676,10 @@ test("developer rally widget edits, zooms, scrolls, adds, removes, and seeks onl
   assert.match(editor.querySelector("[data-bso-rally-date]").value, /^\d{4}-\d{2}-\d{2}T/, "a new interval still autofills an empty review date");
   assert.ok(panel.querySelector("[data-bso-rally-set-start]"), "added missing rallies expose set-start from playhead in the timeline toolbar");
   assert.ok(panel.querySelector("[data-bso-rally-set-end]"), "added missing rallies expose set-end from playhead in the timeline toolbar");
-  assert.ok(editor.querySelectorAll(".bv-rally-edge").length >= 0, "added missing rallies keep timeline edges editable after selection");
+  const additionId = editor.getAttribute("data-bso-rally-editor");
+  const addedBar = panel.querySelector('[data-bso-rally-interval="' + additionId + '"]');
+  assert.deepEqual(addedBar.querySelectorAll(".bv-rally-edge").map(edge => edge.getAttribute("aria-label")),
+    ["Resize start of " + additionId, "Resize end of " + additionId]);
   editor.querySelector("[data-bso-rally-comment]").value = "A second rally is visible at this media time.";
   editor.querySelector("[data-bso-rally-verifier]").value = "worker-test";
   editor.querySelector("[data-bso-rally-date]").value = "2026-09-20";
@@ -3880,7 +3883,8 @@ test("doubles openings constrain replies, preserve drafts and revoke confirmatio
   const videoKey = "youtube:real-match";
   const review = {
     source: { id: "club", videoKey, videoUrl: "https://www.youtube.com/watch?v=real-match", reviewWindow: { startSec: 0, endSec: 30 } },
-    intervals: [{ id: "r1", original: { startSec: 10, endSec: 20 }, action: "approve", comment: "Serve to rally end", verifier: "reviewer", verifiedAt: "2026-10-03" }]
+    intervals: [10, 20].map((startSec, i) => ({ id: "r" + (i + 1), original: { startSec, endSec: startSec + 10 },
+      action: "approve", comment: "Serve to rally end", verifier: "reviewer", verifiedAt: "2026-10-03" }))
   };
   const labels = ["Serve", "Lift", "Smash"].map((shot, i) => ({ eventId: `s${i}`, shot, player: ["A1", "B2", "A2"][i], startSec: 10 + i, source: "manual" }));
   const live = await createSession({ storedState: { videoKey, labeling: true, settings: { rallyLabelerEnabled: true },
@@ -3904,6 +3908,16 @@ test("doubles openings constrain replies, preserve drafts and revoke confirmatio
   pick('[data-bso-shot="Serve"]');
   pick('[data-detail="Flick"]');
   pick('[data-detail="Outside"]');
+  const switchRally = () => panel().querySelector('[aria-label="Check rally"]').dispatchEvent({ type: "change", target: { value: "r2" } });
+  switchRally();
+  assert.equal(panel().querySelector('[aria-label="Check rally"]').value, "r1");
+  click("Delete label");
+  click("Close");
+  live.onMessage({ type: "OPEN_LABELING", requestId: "keep-edit" });
+  click("Singles");
+  pick('[data-bso-shot="Drop"]');
+  click("Doubles");
+  assert.equal(panel().querySelector('[data-choice="serveType"]').textContent, "Flick");
   click("All shots");
   click("First 3 shots");
   assert.equal(saved().serveType, undefined);
@@ -3911,9 +3925,43 @@ test("doubles openings constrain replies, preserve drafts and revoke confirmatio
   assert.equal(saved().serveType, "Flick");
   assert.equal(saved().servePlacement, "Outside");
   assert.equal(confirmation(), undefined);
+  live.context.chrome.runtime.lastError = { message: "QUOTA_BYTES quota exceeded" };
+  click("Confirm first 3 shots");
+  assert.match(textOf(panel()), /Opening check not saved/);
+  assert.ok(buttonWithText(panel(), "Confirm first 3 shots"));
+  live.context.chrome.runtime.lastError = null;
   click("Confirm first 3 shots");
   assert.ok(confirmation());
+  const checked = confirmation();
+  const toggleReview = enabled => live.onMessage({ type: "STATE_UPDATE", state: { ...state(), settings: { rallyLabelerEnabled: enabled } } });
+  toggleReview(false);
+  assert.equal(confirmation(), checked);
+  toggleReview(true);
+  click("First 3 shots");
+  const rallyPanel = () => live.overlayRoot().querySelector('[data-bso-panel="rallyLabeler"]');
+  const replacement = rallyModel.normalizeDocument(review);
+  replacement.intervals[0].comment = "Different review of the same exchange";
+  buttonWithText(rallyPanel(), "Import review JSON").click();
+  const input = live.documentRef.querySelector("[data-bso-rally-import-input]");
+  input.files = [{ text: async () => rallyModel.serialize(replacement) }];
+  input.dispatchEvent({ type: "change" });
+  await Promise.resolve();
+  assert.equal(confirmation(), undefined);
+  for (const action of ["Undo", "Redo"]) {
+    click("Confirm first 3 shots");
+    assert.ok(confirmation());
+    buttonWithText(rallyPanel(), action).click();
+    assert.equal(confirmation(), undefined);
+  }
+  click("Confirm first 3 shots");
+  pick('[data-bso-event-id="s1"]');
+  switchRally();
+  assert.equal(panel().querySelector('[aria-label="Check rally"]').value, "r2");
+  assert.equal(buttonWithText(panel(), "Delete label"), undefined);
+  click("All shots");
   pick('[data-bso-event-id="s0"]');
+  click("First 3 shots");
+  assert.equal(panel().querySelector('[aria-label="Check rally"]').value, "r1");
   pick('[data-bso-shot="Clear"]');
   click("Save correction");
   assert.equal(saved().serveType, undefined);
@@ -3928,4 +3976,30 @@ test("doubles openings constrain replies, preserve drafts and revoke confirmatio
   pick('[data-bso-event-id="s1"]');
   assert.deepEqual(players(), ["A1", "A2"]);
   assert.equal(state().manualLabelsByVideo[videoKey].find(label => label.eventId === "s1").player, "B2");
+  click("Cancel");
+  live.video.currentTime = 10.5;
+  click("Start");
+  assert.deepEqual(players(), ["A1", "A2"]);
+  pick('[data-bso-player-id="A2"]');
+  pick('[data-bso-shot="Drive"]');
+  live.video.currentTime = 11.5;
+  click("Start");
+  assert.deepEqual(players(), ["B1", "B2"]);
+  assert.equal(panel().querySelector("[data-bso-label-save]").disabled, true);
+});
+
+// Rights restrictions must be reflected in the open form, not just in the export.
+test("public URL selection synchronizes normalized source fields without replacing the input", async () => {
+  const videoKey = "youtube:real-match";
+  const live = await createSession({ storedState: { videoKey, labeling: true, sourceProvenanceByVideo: { [videoKey]: storedSourceRecord() } } });
+  live.flushStorage();
+  const field = name => live.overlayRoot().querySelector("[data-bso-source-" + name + "]");
+  const basis = field("rights-basis");
+  basis.value = "public-url-reference";
+  basis.dispatchEvent({ type: "change" });
+  assert.equal(field("rights-basis"), basis);
+  assert.equal(field("rights-status").value, "not-cleared");
+  assert.equal(field("capture-method").value, "public-url-reference");
+  assert.equal(field("shareability").value, "reference-only");
+  assert.equal(field("media-included").checked, false);
 });

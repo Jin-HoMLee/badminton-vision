@@ -168,8 +168,9 @@
   }
   function exclusions(title, entries) {
     if (!entries.length) return null;
-    return ui.el("details", {}, [ui.el("summary", {}, [title + " (" + entries.length + ")"]),
-      ui.el("ul", {}, entries.map(function (entry) { return ui.el("li", {}, [timeLink(entry), " ", entry.reason]); }))]);
+    var list = ui.el("ul", {}, entries.map(function (entry) { return ui.el("li", {}, [timeLink(entry), " ", entry.reason]); }));
+    var button = disclosureButton(title, "exclusions-" + disclosures.size, title + " (" + entries.length + ")", list);
+    return ui.el("div", {}, [button, list]);
   }
   function patterns(groups) {
     var api = window.BVAnalysis;
@@ -193,7 +194,7 @@
         var bar = patternButton("return:" + item.key, [cue(item.key), ui.el("span", {}, [ui.el("i", { style: { width: 100 * item.entries.length / side.total + "%" } })]), item.entries.length], function () {
           selectedReturn = active ? "" : item.key; patternPage = 0; render();
         }, active);
-        bar.className = "bv-return side-" + (side.side === "A" ? "B" : "A");
+        bar.className = "bv-return";
         var description = bar.children[0].getAttribute("aria-label") || item.key;
         bar.setAttribute("aria-label", description + " returns: " + item.entries.length + " of " + side.total);
         children.push(bar);
@@ -228,18 +229,23 @@
       entry.panel.hidden = key !== expanded;
     });
   }
-  function labelDisclosure(items, rallyId) {
-    var key = rallyId == null ? "apart" : "row:" + rallyId;
-    var id = "saved-labels-" + disclosures.size;
-    var count = items.length + (items.length === 1 ? " label" : " labels");
-    var title = rallyId == null ? "Not grouped (" + items.length + ")" : count + " for " + rallyId;
-    var button = ui.button(rallyId == null ? title : count, {
-      ariaLabel: title, iconRight: "chevron-down", size: "sm", onClick: function () {
+  function disclosureButton(key, id, label, panel, title) {
+    var button = ui.button(label, {
+      ariaLabel: title || label, iconRight: "chevron-down", size: "sm", onClick: function () {
         expanded = expanded === key ? null : key;
         syncDisclosures();
       }
     });
     button.setAttribute("aria-controls", id);
+    panel.setAttribute("id", id);
+    disclosures.set(key, { button: button, panel: panel });
+    return button;
+  }
+  function labelDisclosure(items, rallyId) {
+    var key = rallyId == null ? "apart" : "row:" + rallyId;
+    var id = "saved-labels-" + disclosures.size;
+    var count = items.length + (items.length === 1 ? " label" : " labels");
+    var title = rallyId == null ? "Not grouped (" + items.length + ")" : count + " for " + rallyId;
     var time = window.BVRallyLabeler.formatSeconds;
     var list = ui.el("ul", { className: "bv-saved-labels", "aria-label": title }, items.map(function (item) {
       var record = item.record;
@@ -254,8 +260,7 @@
       ]);
     }));
     var panel = rallyId == null ? list : ui.el("tr", {}, [ui.el("td", { colspan: 6 }, [list])]);
-    panel.setAttribute("id", id);
-    disclosures.set(key, { button: button, panel: panel });
+    var button = disclosureButton(key, id, rallyId == null ? title : count, panel, title);
     return { button: button, panel: panel };
   }
   function reviewedBlock(model, records) {

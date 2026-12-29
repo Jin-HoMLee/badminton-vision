@@ -254,7 +254,7 @@ function manualPage(state) {
   page.storage.bvRuntimeStatus = null;
   page.refresh();
   const reviewed = () => page.app.nodes.find(node => node.className === "bv-reviewed");
-  const controls = () => reviewed()?.nodes.filter(node => node.tag === "button" && node["aria-controls"]) || [];
+  const controls = () => reviewed()?.nodes.filter(node => node.tag === "button" && node["aria-controls"]?.startsWith("saved-labels-")) || [];
   const open = index => {
     if (controls()[index]["aria-expanded"] !== "true") controls()[index].click();
     assert.deepEqual(controls().map(node => node["aria-expanded"]), controls().map((_, i) => String(i === index)));
@@ -485,6 +485,11 @@ test("only an exact confirmed opening counts, including on confirmation-only ref
   const openings = () => api.groupLabels(rows, api.normalizeManualLabels(state, { videoKey: key })).groups
     .map(group => api.opening(group, key, state.openingsByVideo?.[key]));
   assert.match(page.app.text, /0 of 1 openings confirmed/);
+  const excluded = page.button("Not counted (1)");
+  excluded.click();
+  assert.equal(excluded["aria-expanded"], "true");
+  page.open(0);
+  assert.equal(excluded["aria-expanded"], "false");
   assert.match(openings()[0].reason, /third shot/);
   const id = doc.intervals[1].id;
   const signature = openings()[1].signature;
@@ -547,7 +552,7 @@ test("twelve lifts out of 21 lead to nine smashes and three drops, with a wrappi
 
 // The approved CSV example preserves a quick reply only when both hitters are unambiguous.
 test("350 ms drives survive either import order, without weakening duplicate checks", () => {
-  const { normalizeImportedShots: load } = summary().analysis;
+  const { normalizeImportedShots: load, parseShotsCsv } = summary().analysis;
   const first = { eventId: "return", player: "B2", startSec: 10.6, shot: "Drive" };
   const reply = { eventId: "reply", player: "A2", startSec: 10.95, shot: "Drive" };
   for (const pair of [[first, reply], [reply, first]]) {
@@ -560,6 +565,10 @@ test("350 ms drives survive either import order, without weakening duplicate che
     assert.equal(load([first, { ...reply, ...change }]).skipped, 1);
   }
   assert.equal(load([first, { ...reply, player: "B2", startSec: 11.1 }]).imported, 2);
+  const ambiguous = parseShotsCsv(`shot_id,label,start_sec,player,player_id
+reply,Drive,10.95,A2,B2`).rows[0];
+  assert.equal(load([ambiguous], { existing: [first] }).skipped, 1);
+  assert.equal(load([ambiguous, first]).skipped, 1);
 });
 
 // A server and partner can play the same stroke. The approved doubles comparison keeps them separate.

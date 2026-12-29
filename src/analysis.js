@@ -767,10 +767,11 @@
   function parseShotsCsv(text) {
     var parsed = parseCsvRows(text);
     if (parsed.error) return { ok: false, error: parsed.error };
-    var mapped = Object.create(null);
+    var mapped = Object.create(null), playerColumns = [];
     parsed.fields.forEach(function (field, index) {
       var key = String(field || "").trim().toLowerCase().replace(/\s+/g, "_");
       var target = IMPORT_COLUMN_ALIASES[key];
+      if (target === "player") playerColumns.push(index);
       if (target && mapped[target] == null) mapped[target] = index;
     });
     if (mapped.eventId == null || mapped.shot == null) {
@@ -779,6 +780,13 @@
     var rows = parsed.rows.map(function (values) {
       var record = {};
       Object.keys(mapped).forEach(function (key) { record[key] = values[mapped[key]] != null ? String(values[mapped[key]]).trim() : ""; });
+      // Conflicting aliases cannot establish different hitters in a quick exchange.
+      if (playerColumns.length > 1) {
+        var names = playerColumns.map(function (index) { return textValue(values[index]); }).filter(Boolean);
+        if (names.length) record.player = names.every(function (name) {
+          return name === names[0] || hitter({ player: name, playerId: names[0] });
+        }) ? names[0] : "Unknown";
+      }
       return record;
     });
     return { ok: true, fields: parsed.fields, rows: rows };
@@ -952,7 +960,8 @@
         createdAt: now,
         updatedAt: now
       };
-      var player = textValue(row.player);
+      var player = textValue(row.player) || textValue(row.playerId) || textValue(row.player_id);
+      if (player && !hitter(row) && [row.player, row.playerId, row.player_id].filter(textValue).length > 1) player = "Unknown";
       // Match the form-created record shape: player fields are omitted (not
       // null) when the export has no player identity.
       if (player != null) { record.playerId = player; record.player = player; }

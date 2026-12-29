@@ -143,7 +143,7 @@ page-console call:
    playback continues, choose a shot and optional player/dimensions, then click
    **Save label**. Re-open the saved row, change its label, and save the
    **Save correction** action to verify the same event id is updated. Click
-   **Export CSV** and verify the downloaded row contains the current video URL
+   **Export** then **CSV** and verify the downloaded row contains the current video URL
    and label.
 6. Capture the playback invariants before and after the sequence. `paused`,
    `muted`, `playbackRate`, and `currentSrc/src` must be unchanged; only natural
