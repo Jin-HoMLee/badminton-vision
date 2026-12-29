@@ -7876,14 +7876,14 @@
     function scoreRows(doc, book, rule) {
       var entries = new Map(scoreEntries(doc, book).map(function (entry) { return [entry.id, entry]; }));
       var eligible = new Set(shotRows(doc, true).map(function (row) { return row.rally_id; }));
-      var previous;
+      var previous, lastGame = 0;
       return doc.intervals.map(function (item, index) {
         var bounds = effectiveBounds(item), entry = entries.get(item.id);
         var row = { id: item.id, number: index + 1, bounds: bounds, eligible: eligible.has(item.id),
           game: null, before: null, result: null, after: null, hint: null, stale: false };
         if (entry) {
           row.stale = !row.eligible || entry.start !== bounds.startSec || entry.end !== bounds.endSec ||
-            !(entry.game == null || Number.isSafeInteger(entry.game) && entry.game > 0) ||
+            !(entry.game == null || Number.isSafeInteger(entry.game) && entry.game > 0 && entry.game >= lastGame) ||
             ![null, "A", "B", "let"].includes(entry.result) ||
             (entry.before != null && (!entry.game || !validPair(entry.before)));
           if (!row.stale) {
@@ -7902,6 +7902,7 @@
         if (row.before && row.result) {
           row.after = [row.before[0] + Number(row.result === "A"), row.before[1] + Number(row.result === "B")];
         }
+        if (row.game) lastGame = row.game;
         previous = row;
         return row;
       });
@@ -9381,7 +9382,7 @@
       trigger.addEventListener("mouseenter", function () { setOpen(true); }); trigger.addEventListener("mouseleave", function () { setOpen(false); }); trigger.addEventListener("focus", function () { setOpen(true); }); trigger.addEventListener("blur", function () { setOpen(false); }); trigger.addEventListener("click", function () { setOpen(tooltip.style.display === "none"); }); wrapper.appendChild(trigger); wrapper.appendChild(tooltip); return wrapper;
     }
 
-    function scoreBoard(rows, time, choose, scope) {
+    function scoreBoard(rows, time, choose, scope, block) {
       var summary = time === null;
       var games = new Map();
       rows.forEach(function (row) { if (row.game && !games.has(row.game)) games.set(row.game, row); });
@@ -9402,7 +9403,7 @@
       var columns = new Map();
       games.forEach(function (first, game) {
         var a = el("b"), b = el("b");
-        var control = el("button", { type: "button", "data-score-game": String(game), "aria-pressed": summary ? scope === game : null,
+        var control = el("button", { type: "button", disabled: Boolean(block), "data-score-game": String(game), "aria-pressed": summary ? scope === game : null,
           onClick: function () { choose(first); } }, ["Game " + game, a, b]);
         columns.set(game, { button: control, a: a, b: b });
         board.appendChild(control);
@@ -11874,9 +11875,14 @@
       if (!a || !b || !rallyApi) return a === b;
       return rallyApi.serialize(a) === rallyApi.serialize(b);
     }
+    function historyEntry(doc, replacement) {
+      // Only replacement crosses review identities. Ordinary timing undo must
+      // not rewind independent scoring edits made since the timing change.
+      return { document: rallyApi.clone(doc), replacement: replacement, scores: replacement ? scoreBook() : null };
+    }
     function recordRallyHistory(previous, next, replacement) {
-      if (!previous || !next || rallyDocumentsEqual(previous, next)) return;
-      rallyUndoStack.push({ document: rallyApi.clone(previous), replacement: replacement });
+      if (!previous || !next || (!replacement && rallyDocumentsEqual(previous, next))) return;
+      rallyUndoStack.push(historyEntry(previous, replacement));
       if (rallyUndoStack.length > 100) rallyUndoStack.shift();
       rallyRedoStack = [];
     }
@@ -11896,7 +11902,7 @@
         // either direction cannot carry a claim about consecutive contacts.
         if (options.replacement && state.openingsByVideo) state.openingsByVideo = Object.assign({}, state.openingsByVideo, { [activeVideoKey]: {} });
         rallyBase = null;
-        reconcileScores(normalized, options.replacement);
+        reconcileScores(normalized, options);
         rallyDocument = normalized;
         state = window.BVState.reduceExtensionState(state, { type: "SET_RALLY_REVIEW", videoKey: activeVideoKey || currentVideoKey(), document: normalized, estimateReceipt: options.estimateReceipt });
         var savedKey = activeVideoKey;
@@ -11916,18 +11922,21 @@
         return false;
       }
     }
-    function undoRallyEdit() {
-      if (failedMatches.has(activeVideoKey) || evidenceDrafts.size || rallyGesture || rallyBase || !rallyUndoStack.length || !rallyDocument) return;
-      var target = rallyUndoStack.pop();
-      rallyRedoStack.push({ document: rallyApi.clone(rallyDocument), replacement: target.replacement });
-      if (setRallyDocument(target.document, { history: false, replacement: target.replacement, notice: "Undid the last rally edit." })) render();
+    function applyRallyHistory(from, to, notice) {
+      if (failedMatches.has(activeVideoKey) || evidenceDrafts.size || rallyGesture || rallyBase || !from.length || !rallyDocument) return;
+      var target = from[from.length - 1];
+      if (scoreForm && !scoreForm.find) {
+        var selected = function (doc) { return rallyApi.scoreRows(doc, scoreBook()).find(function (row) { return row.id === scoreForm.id; }); };
+        if (target.replacement || JSON.stringify(selected(target.document)) !== JSON.stringify(selected(rallyDocument))) {
+          protectScoreDraft(); return;
+        }
+      }
+      from.pop();
+      to.push(historyEntry(rallyDocument, target.replacement));
+      if (setRallyDocument(target.document, { history: false, replacement: target.replacement, scores: target.scores, notice: notice })) render();
     }
-    function redoRallyEdit() {
-      if (failedMatches.has(activeVideoKey) || evidenceDrafts.size || rallyGesture || rallyBase || !rallyRedoStack.length || !rallyDocument) return;
-      var target = rallyRedoStack.pop();
-      rallyUndoStack.push({ document: rallyApi.clone(rallyDocument), replacement: target.replacement });
-      if (setRallyDocument(target.document, { history: false, replacement: target.replacement, notice: "Redid the rally edit." })) render();
-    }
+    function undoRallyEdit() { applyRallyHistory(rallyUndoStack, rallyRedoStack, "Undid the last rally edit."); }
+    function redoRallyEdit() { applyRallyHistory(rallyRedoStack, rallyUndoStack, "Redid the rally edit."); }
     function commitRallyUpdate(build, notice) {
       try {
         var next = build();
@@ -12008,6 +12017,7 @@
     }
     function chooseInterval(id) {
       if (failedMatches.has(activeVideoKey)) return false;
+      if (protectScoreDraft()) return false;
       if (rallySelectedId === String(id)) return true;
       if (rallyBase || rallyGesture || protectDraft()) return false;
       if (editingEventId) { editingEventId = null; draft = newDraft(); }
@@ -12110,7 +12120,7 @@
       return new Error("Fill in " + missing[0] + ", " + missing[1] + ", and " + missing[2] + " before " + purpose + ".");
     }
     function commitRallyReview(id, action, container) {
-      if (!rallyDocument) return;
+      if (!rallyDocument || protectScoreDraft()) return;
       var fields = rallyEvidence(container);
       if (!fields.verifier) fields.verifier = rallyPreferredVerifier({});
       if (!fields.verifiedAt) fields.verifiedAt = defaultRallyVerifiedAt();
@@ -12298,10 +12308,10 @@
     }
     function refreshRallyPlayhead() {
       if (!root || !rallyDocument || !rallyApi) return false;
-      root.querySelector(".bv-score-board")?.updateScore(mediaTime);
       var playheads = root.querySelectorAll("[data-bso-rally-playhead]");
       var clock = root.querySelector("[data-bso-rally-clock]");
       var seconds = currentMediaTimestamp();
+      root.querySelector(".bv-score-board")?.updateScore(seconds ?? -1);
       if (clock) clock.textContent = seconds == null ? "—" : rallyApi.formatSeconds(seconds);
       if (!playheads.length || seconds == null) return false;
       var windowBounds = rallyDocument.source.reviewWindow;
@@ -13087,15 +13097,22 @@
       revealDraft("Save or cancel the edit in " + format + " first.");
       return true;
     }
-    function protectDraft() {
-      if (failedMatches.has(activeVideoKey)) return true;
-      if (scoreForm && !scoreForm.find && !rallyBase) {
-        scoreForm.error = "Save or cancel the score first.";
-        timelineOpen = true;
-        render();
-        root.querySelector('[aria-label="Game"]')?.focus();
-        return true;
+    function protectScoreDraft() {
+      if (!scoreForm || scoreForm.find) return false;
+      scoreForm.error = "Save or cancel the score first.";
+      timelineOpen = true;
+      rightsOpen = false;
+      if (!state.labeling) {
+        state = window.BVState.reduceExtensionState(state, { type: "OPEN_LABELING" });
+        persist();
       }
+      if (panelCollapsed("manual")) togglePanelCollapsed("manual", false);
+      else render();
+      root.querySelector('[aria-label="Game"]')?.focus();
+      return true;
+    }
+    function protectDraft() {
+      if (failedMatches.has(activeVideoKey) || protectScoreDraft()) return true;
       if (!draft.dirty && !draft.saving) return false;
       revealDraft(draft.shot ? "Save or cancel your changes first" : "Choose a shot or Cancel.");
       return true;
@@ -13641,11 +13658,15 @@
     function putScores(book) {
       state.scoresByVideo = Object.assign({}, state.scoresByVideo, { [activeVideoKey]: book });
     }
-    function reconcileScores(doc, replacement) {
-      scoreUndo = scoreForm = null;
+    function reconcileScores(doc, options) {
+      scoreUndo = null;
+      if (options.replacement) {
+        scoreForm = null;
+        putScores(options.scores || null);
+        return;
+      }
       var book = scoreBook();
       if (!book) return;
-      if (replacement) { putScores(null); return; }
       // Undoing an addition frees its generated ID for reuse. Do not retain
       // either a result or an incoming reference to that retired identity.
       var ids = new Set(doc.intervals.map(function (item) { return item.id; }));
@@ -13684,7 +13705,12 @@
       putScores(next);
       scoreForm = null;
       persist(); render();
-      if (editing) root.querySelector('[aria-label="Set score"]')?.focus();
+      if (editing || change.result === null) root.querySelector('[aria-label="Set score"]')?.focus();
+    }
+    function scoreJumpBlock() {
+      var failure = failedMatches.get(activeVideoKey);
+      if (failure) return failure.latest ? "Keep a copy and refresh before jumping." : "Retry save before jumping.";
+      return rallyBase ? "Save or cancel timing before jumping." : "";
     }
     function goToScore(row) {
       if (scoreForm && !scoreForm.find) { root.querySelector('[aria-label="Game"]')?.focus(); return; }
@@ -13710,7 +13736,9 @@
         });
         if (!found.length) output.textContent = "No rally marked at this score";
         found.forEach(function (item) {
-          output.appendChild(scoreAction("Go to serve · Rally " + item.number + " · " + rallyApi.formatSeconds(item.bounds.startSec), "clock", function () { goToScore(item); }));
+          var jump = scoreAction("Go to serve · Rally " + item.number + " · " + rallyApi.formatSeconds(item.bounds.startSec), "clock", function () { goToScore(item); });
+          jump.disabled = Boolean(scoreJumpBlock());
+          output.appendChild(jump);
         });
       }
       function save(unknown) {
@@ -13768,6 +13796,7 @@
       if (scoreUndo?.id === id) actions.appendChild(scoreAction("Undo score", "undo", function () {
         if (!scoreRows.includes(row) || rallyBase || rallyGesture || failedMatches.has(activeVideoKey) || activeVideoKey !== currentVideoKey()) return;
         putScores(scoreUndo.book); scoreUndo = scoreForm = null; persist(); render();
+        root.querySelector('[aria-label="Set score"]')?.focus();
       }));
       return actions;
     }
@@ -13798,9 +13827,11 @@
       if (scoreForm && !scoreForm.find && scoreForm.id !== rallySelectedId) scoreForm = null;
       if (scoreRows.length) {
         var selected = scoreRows.find(function (row) { return row.id === rallySelectedId; });
-        var board = ui.scoreBoard(scoreRows, currentMediaTimestamp() ?? -1, goToScore);
+        var block = scoreJumpBlock();
+        var board = ui.scoreBoard(scoreRows, currentMediaTimestamp() ?? -1, goToScore, null, block);
         body.appendChild(ui.el("div", { className: "bv-score-line" }, [board,
           !scoreForm && scoreAction("Find score", "search", function () { openScoreForm(selected, true); })]));
+        if (block && scoreRows.some(function (row) { return row.game; })) body.appendChild(ui.el("span", { className: "bv-helper" }, [block]));
         if (scoreForm?.find) body.appendChild(scoreFields(selected));
       }
       var fold = ui.button("Rally timeline", { icon: "clock", iconRight: timelineOpen ? "chevron-down" : "chevron-right", variant: "ghost", onClick: function () { timelineOpen = !timelineOpen; render(); } });

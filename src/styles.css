@@ -881,7 +881,8 @@ button:focus-visible, [tabindex]:focus-visible { outline: none; box-shadow: var(
 .bv-reviewed .bv-score-line { margin-bottom: var(--sp-5); }
 .bv-score-board > * { display: grid; flex: none; grid-template-rows: 18px 21px 21px; justify-items: center; align-items: center; padding: 3px 6px; color: var(--text-muted); font: var(--type-ui-sm); white-space: nowrap; }
 .bv-score-board > button { border: 1px solid var(--border-subtle); background: var(--ink-800); border-radius: var(--radius-sm); cursor: pointer; }
-.bv-score-board > button:hover, .bv-score-line button[aria-pressed="true"] { color: var(--lime-400); border-color: currentColor; background: var(--ink-700); }
+.bv-score-board > button:disabled { opacity: .5; cursor: not-allowed; }
+.bv-score-board > button:enabled:hover, .bv-score-line button[aria-pressed="true"] { color: var(--lime-400); border-color: currentColor; background: var(--ink-700); }
 .bv-score-board b { font: var(--type-mono); font-size: 16px; color: var(--text-primary); }
 .bv-score-board .bv-score-sides { justify-items: start; padding-left: 0; }
 .bv-score-sides b { display: flex; align-items: center; gap: 6px; font: var(--type-ui-sm); }

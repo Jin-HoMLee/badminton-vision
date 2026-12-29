@@ -292,7 +292,7 @@ After completing the review, open a **Manual labels** count with a click,
 Enter or Space. One list opens at a time, in video time order. **None** means
 no matching saved labels, not no shots. The column needs both retained rallies
 and saved labels. **Not grouped** below the table explains any remaining labels.
-Together the lists account for Total labels. Even with review off, manual
+In **Match**, the lists together account for Total labels. Selecting a game hides other rallies, unscored rallies and **Not grouped**. Manual totals and CSV exports still cover the whole match. Even with review off, manual
 statistics and the manual rows in Shots CSV use only the opening video's saved
 labels. Corrections replace the same event, never an event from another video.
 

@@ -796,14 +796,14 @@
   function scoreRows(doc, book, rule) {
     var entries = new Map(scoreEntries(doc, book).map(function (entry) { return [entry.id, entry]; }));
     var eligible = new Set(shotRows(doc, true).map(function (row) { return row.rally_id; }));
-    var previous;
+    var previous, lastGame = 0;
     return doc.intervals.map(function (item, index) {
       var bounds = effectiveBounds(item), entry = entries.get(item.id);
       var row = { id: item.id, number: index + 1, bounds: bounds, eligible: eligible.has(item.id),
         game: null, before: null, result: null, after: null, hint: null, stale: false };
       if (entry) {
         row.stale = !row.eligible || entry.start !== bounds.startSec || entry.end !== bounds.endSec ||
-          !(entry.game == null || Number.isSafeInteger(entry.game) && entry.game > 0) ||
+          !(entry.game == null || Number.isSafeInteger(entry.game) && entry.game > 0 && entry.game >= lastGame) ||
           ![null, "A", "B", "let"].includes(entry.result) ||
           (entry.before != null && (!entry.game || !validPair(entry.before)));
         if (!row.stale) {
@@ -822,6 +822,7 @@
       if (row.before && row.result) {
         row.after = [row.before[0] + Number(row.result === "A"), row.before[1] + Number(row.result === "B")];
       }
+      if (row.game) lastGame = row.game;
       previous = row;
       return row;
     });

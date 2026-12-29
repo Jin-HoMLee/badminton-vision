@@ -687,17 +687,17 @@ test("unversioned writes migrate the prior video without projecting foreign labe
 test("game selection filters reviewed rallies and openings, Match restores unscored rows", () => {
   const state = saved(doubles), key = state.videoKey;
   const doc = labeler.normalizeDocument(state.rallyReviewsByVideo[key]);
-  const rows = labeler.shotRows(doc, true);
-  const first = labeler.recordScore(doc, null, rows[0].rally_id, { game: 1, before: [0, 0], result: "A" });
-  state.scoresByVideo = { [key]: labeler.recordScore(doc, first, rows[1].rally_id, { game: 2, before: [9, 8], result: "let" }) };
+  const rows = doubles.boundaries;
+  const first = labeler.recordScore(doc, null, rows[0].id, { game: 1, before: [0, 0], result: "A" });
+  state.scoresByVideo = { [key]: labeler.recordScore(doc, first, rows[1].id, { game: 2, before: [9, 8], result: "let" }) };
   const { app, button } = summary(state);
   const options = () => app.nodes.find(n => n["aria-label"] === "Check rally").children.map(n => n.value);
   const table = () => app.nodes.find(n => n["aria-label"] === "Reviewed rallies").text;
   app.nodes.find(n => n["data-score-game"] === "2").click();
-  assert.deepEqual(options(), [rows[1].rally_id]);
+  assert.deepEqual(options(), [rows[1].id]);
   assert.match(table(), /9–8/);
   assert.doesNotMatch(table(), /0–0/);
   button("Match").click();
-  assert.deepEqual(options(), rows.map(row => row.rally_id));
-  assert.ok(table().includes(rows.at(-1).rally_id));
+  assert.deepEqual(options(), rows.map(row => row.id));
+  assert.ok(table().includes(rows.at(-1).id));
 });

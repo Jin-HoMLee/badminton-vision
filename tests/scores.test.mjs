@@ -54,3 +54,14 @@ test('a link cannot follow an ordinal across changed timing, a gap, overlap or a
     assert.equal(rows[1].after, null);
   }
 });
+
+// A review undo can put a removed game back after the prior game was corrected.
+test('restored game order conflicts and dependent points cannot enter lookup', () => {
+  const second = mark(null, 1, { game: 2, before: [8, 7], result: 'B' });
+  const linked = mark(second, 2, { result: 'A' });
+  const removed = api.removeInterval(doc, ids[1], { comment: 'Replay' });
+  const changed = api.recordScore(removed, linked, ids[0], anchor);
+  const restored = api.scoreRows(doc, changed);
+  assert.deepEqual(restored.slice(1, 3).map(row => [row.game, row.before, row.stale]), [[null, null, true], [null, null, true]]);
+  assert.equal(api.scoreAt(restored, 2, Infinity), null);
+});

@@ -196,7 +196,7 @@ async function createSession({ useWorker = false, videoUrl = "https://www.youtub
   let onMessage;
   const messageListeners = [];
   let runtimeStarts = 0;
-  let runtimeChange = null;
+  let runtimeChange = null, mediaFrame;
   let runtimeStops = 0;
   let mutationObserverCallback = null;
   let runtimeOnChange = null;
@@ -258,6 +258,7 @@ async function createSession({ useWorker = false, videoUrl = "https://www.youtub
   if (!bundle) {
     context.BVRuntime = {
       startIntegratedRuntime: (options = {}) => {
+        mediaFrame = options.onMediaTime;
         runtimeChange = options.onChange || null;
         runtimeStarts += 1;
         runtimeOnChange = options && options.onChange;
@@ -294,6 +295,7 @@ async function createSession({ useWorker = false, videoUrl = "https://www.youtub
     get runtimeStarts() { return runtimeStarts; },
     get runtimeStops() { return runtimeStops; },
     runtimeUpdate(view) { runtimeChange?.(view); },
+    mediaFrame(time) { mediaFrame(time); },
     runtimePublisher() { return runtimeOnChange; },
     publishRuntimeView(view) { assert.equal(typeof runtimeOnChange, "function"); runtimeOnChange(view); },
     emitWindow(name, event = {}) { (windowListeners[name] || []).slice().forEach((listener) => listener(Object.assign({ type: name }, event))); },
@@ -4523,4 +4525,90 @@ test("guarded scores survive popup snapshots but not a replacement review", asyn
   await live.drain();
   assert.equal(live.storage.bvState.scoresByVideo[key], undefined);
   assert.equal(buttonWithText(panel(), "B won").getAttribute("aria-pressed"), "false");
+  buttonWithText(panel(), "A won").click();
+  await live.drain();
+  panel().querySelector("[data-bso-rally-undo]").click();
+  await live.drain();
+  assert.equal(live.storage.bvState.scoresByVideo[key].entries[0].result, "B", "undo restores the outgoing marks");
+  panel().querySelector("[data-bso-rally-redo]").click();
+  await live.drain();
+  assert.equal(live.storage.bvState.scoresByVideo[key].entries[0].result, "A", "redo restores only the imported review’s own edits");
+});
+
+// Score draft safety: both panels can change the same rally while the score fields are open.
+async function scoredEditor(enabled = false) {
+  const { broadcasts: [sample] } = JSON.parse(await readFile("corpus/rally-review.json", "utf8"));
+  const key = `youtube:${new URL(sample.url).searchParams.get("v")}`;
+  const review = rallyModel.normalizeDocument({ source: { id: sample.broadcast, videoKey: key, videoUrl: sample.url }, intervals: sample.evidence.slice(3, 5) });
+  const book = rallyModel.recordScore(review, null, review.intervals[0].id, { game: 3, before: [20, 20], result: "A" });
+  const live = await createSession({ videoUrl: sample.url, storedState: { videoKey: key, labeling: true, enabled,
+    settings: { rallyLabelerEnabled: true }, rallyReviewsByVideo: { [key]: review }, scoresByVideo: { [key]: book } } });
+  live.flushStorage();
+  const panel = () => live.overlayRoot().querySelector(".bv-label-panel");
+  const developer = () => live.overlayRoot().querySelector(".bv-rally-labeler-panel");
+  const press = name => buttonWithText(panel(), name).click();
+  const side = () => panel().querySelector('[aria-label="Side A"]');
+  function edit() {
+    press("Set score");
+    side().value = "19";
+    side().dispatchEvent({ type: "input" });
+  }
+  return { live, panel, developer, press, side, edit };
+}
+
+test("score draft reopens after Disable without starting analysis", async () => {
+  const { live, panel, edit, side } = await scoredEditor();
+  edit();
+  live.onMessage({ type: "DISABLE" }, {}, () => {});
+  assert.equal(panel(), null);
+  live.onMessage({ type: "OPEN_LABELING" }, {}, () => {});
+  assert.equal(side().value, "19");
+  assert.equal(panel().querySelector('[aria-label="Game"]').focused, true);
+  assert.equal(live.runtimeStarts, 0);
+});
+
+test("score draft survives validation changes, blocks same-rally timing and removal before history changes", async () => {
+  const { panel, developer, edit, side, press } = await scoredEditor();
+  edit();
+  buttonWithText(developer(), "Add no-rally case").click();
+  assert.equal(side().value, "19");
+  panel().querySelector("[data-bso-rally-undo]").click();
+  assert.equal(side().value, "19");
+  const end = developer().querySelector("[data-bso-rally-end-input]");
+  end.value = "1183";
+  end.dispatchEvent({ type: "change", target: end });
+  assert.equal(panel().querySelector("[data-bso-rally-end-input]").value, "19:44.000");
+  buttonWithText(developer(), "Remove false positive").click();
+  assert.equal(side().value, "19");
+  press("Cancel score");
+  panel().querySelector("[data-bso-rally-undo]").click();
+  assert.equal(developer().querySelector("[data-bso-rally-control]"), null);
+});
+
+test("score jumps are visibly blocked during timing preview", async () => {
+  const { panel, press } = await scoredEditor();
+  press("Find score");
+  const end = panel().querySelector("[data-bso-rally-end-input]");
+  end.value = "1183";
+  end.dispatchEvent({ type: "change", target: end });
+  assert.equal(panel().querySelector('[data-score-game="3"]').disabled, true);
+  assert.equal(buttonWithText(panel(), "Go to serve").disabled, true);
+  press("Cancel timing");
+  assert.equal(buttonWithText(panel(), "Go to serve").disabled, false);
+});
+
+test("score clear and undo keep focus inside the editor", async () => {
+  const { panel, press } = await scoredEditor();
+  for (const action of ["Clear result", "Undo score"]) {
+    press(action);
+    assert.equal(buttonWithText(panel(), "Set score").focused, true, action);
+  }
+});
+
+// Score at the playhead: an older frame may arrive just after a rewind.
+test("score board uses the live playhead rather than a delayed frame", async () => {
+  const { live, panel } = await scoredEditor(true);
+  live.video.currentTime = 1178;
+  live.mediaFrame(1185);
+  assert.match(panel().querySelector('[data-score-game="3"]').getAttribute("aria-label"), /Side A 20, Side B 20/);
 });

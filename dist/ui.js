@@ -346,7 +346,7 @@
     trigger.addEventListener("mouseenter", function () { setOpen(true); }); trigger.addEventListener("mouseleave", function () { setOpen(false); }); trigger.addEventListener("focus", function () { setOpen(true); }); trigger.addEventListener("blur", function () { setOpen(false); }); trigger.addEventListener("click", function () { setOpen(tooltip.style.display === "none"); }); wrapper.appendChild(trigger); wrapper.appendChild(tooltip); return wrapper;
   }
 
-  function scoreBoard(rows, time, choose, scope) {
+  function scoreBoard(rows, time, choose, scope, block) {
     var summary = time === null;
     var games = new Map();
     rows.forEach(function (row) { if (row.game && !games.has(row.game)) games.set(row.game, row); });
@@ -367,7 +367,7 @@
     var columns = new Map();
     games.forEach(function (first, game) {
       var a = el("b"), b = el("b");
-      var control = el("button", { type: "button", "data-score-game": String(game), "aria-pressed": summary ? scope === game : null,
+      var control = el("button", { type: "button", disabled: Boolean(block), "data-score-game": String(game), "aria-pressed": summary ? scope === game : null,
         onClick: function () { choose(first); } }, ["Game " + game, a, b]);
       columns.set(game, { button: control, a: a, b: b });
       board.appendChild(control);
