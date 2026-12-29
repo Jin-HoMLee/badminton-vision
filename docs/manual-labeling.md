@@ -2,6 +2,8 @@
 
 ## Mark shots and check the opening
 
+If saving fails, reopen **Label it myself** and choose **Retry save**. If another tab changed the match, **Keep a copy and refresh** loads its saved work without writing over it. Expand **Local edits before refresh** to read or download your previous labels, drafts in both formats, timing and evidence. This reference copy stays on the page until reload and is not an import file.
+
 **Label it myself** opens the **Match editor** without inference. Drag the header, resize from the grip, or collapse the editor. Choose **Match format** once per video. **All shots** lets you mark any shot in the match. Keep the same player names after changing ends: **Singles** offers A/B and **Doubles** offers A1/A2 against B1/B2. Choose a player again to clear the name. Switching formats never assigns players or changes a saved label.
 
 1. Mark **Start** at contact. For an ungrouped shot you can also mark **End**. Choose one of the eleven strokes (keys 1–9 select the first nine). Expand **Dimensions** if needed.

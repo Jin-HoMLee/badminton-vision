@@ -849,9 +849,9 @@ button:focus-visible, [tabindex]:focus-visible { outline: none; box-shadow: var(
 .bv-opening-check select { color: inherit; background: var(--ink-700); padding: 6px; border-radius: 6px; }
 .bv-match-timeline .bv-rally-interval, .bv-shot-mark span { height: 28px; border-radius: 6px; }
 .bv-match-timeline .bv-rally-interval-label { text-align: center; line-height: 22px; }
-.bv-match-timeline .bv-rally-edge { width: 12px; }
-.bv-match-timeline .bv-rally-edge.start::after { left: 8px; }
-.bv-match-timeline .bv-rally-edge.end::after { right: 8px; }
+.bv-match-timeline .bv-rally-edge { width: min(12px, calc(25% + 3px)); }
+.bv-match-timeline .bv-rally-edge.start::after { left: min(8px, calc(100% - 2px)); }
+.bv-match-timeline .bv-rally-edge.end::after { right: min(8px, calc(100% - 2px)); }
 .bv-shot-mark { cursor: pointer; display: flex; padding: 0; align-items: center; position: absolute; z-index: 5; height: 28px; background: transparent; border: none; }
 .bv-shot-mark span { position: relative; background: #999; color: black; font: var(--type-ui-sm); line-height: 28px; box-shadow: inset 0 0 0 1px #ccc; }
 .bv-shot-mark[data-side="A"] span { background: white; }

@@ -8,12 +8,12 @@
 
 ## What it does
 
-Badminton Vision adds a lightweight analysis overlay on top of badminton videos you watch on YouTube. Everything runs in your browser: on-device body-pose and racket detection, a conservative shuttle-candidate tracker, optional four-corner court calibration, and a confidence-aware stroke feed with manual labeling and CSV export. There is no account, no upload, no remote inference, and no token meter — and the overlay never pauses, mutes, scrubs, resizes, or re-renders the video it sits beside.
+Badminton Vision adds a lightweight analysis overlay on top of badminton videos you watch on YouTube. Everything runs in your browser: on-device body-pose and racket detection, a conservative shuttle-candidate tracker, optional four-corner court calibration, and a confidence-aware stroke feed with manual labeling and CSV export. There is no account, no upload, no remote inference, and no token meter — and the overlay never pauses, mutes, resizes, or re-renders the video it sits beside. Only deliberate rally-bar or playhead actions seek the video.
 
 ## Key features
 
 - **Runs entirely on-device** — no account, upload, cloud inference, or token meter.
-- **Non-intrusive overlay** — sits beside the YouTube player and never touches playback.
+- **Non-intrusive overlay** — follows the YouTube player without changing playback during analysis.
 - **Local detection** — bundled body-pose (LiteOpenPose) and racket (EfficientDet-Lite0) models, WebGPU-first with a WASM fallback, plus a conservative shuttle-candidate tracker.
 - **Optional court calibration** — click four outer corners to project the official court geometry for a minimap and confidence-flagged line-call check.
 - **Manual labeling + CSV export** — keyboard-first shot labels with shortcuts, always available.
@@ -50,7 +50,7 @@ Implementation and runtime details live in [`docs/runtime.md`](docs/runtime.md) 
 
 ## 1. Product promise
 
-While a user watches a badminton match on `youtube.com/watch`, Badminton Stats Overlay (BSO) builds a rally timeline and lightweight statistics locally. It adds a sibling overlay over the player; it never pauses, mutes, scrubs, resizes, replaces, or re-renders the YouTube video. Automatic analysis is a suggestion layer. Manual labeling is always available and exports portable CSV data.
+While a user watches a badminton match on `youtube.com/watch`, Badminton Stats Overlay (BSO) builds a rally timeline and lightweight statistics locally. It adds a sibling overlay over the player; it never pauses, mutes, resizes, replaces, or re-renders the YouTube video. In either rally timeline, choosing a rally bar or moving the playhead deliberately seeks the video. Selecting shots and returning from Match summary never seek. Automatic analysis is a suggestion layer. Manual labeling is always available and exports portable CSV data.
 
 The product is designed for broadcast/pro footage and personal YouTube uploads. There is no account, upload, remote inference service, token meter, or required companion app in the MVP.
 
@@ -125,7 +125,7 @@ Manual doubles is the exception to the automatic tracking deferral in §9: choos
 
 ### 4.5 Match summary / export
 
-The summary must show match duration, rally/shot counts, average rally length, shot mix, winner/error attribution, and a ranked list of top rallies. Each top rally shows its video timestamp and index score. MVP does not programmatically seek the player; it exposes a timestamp/review affordance without violating the no-touch playback rule.
+The summary must show match duration, rally/shot counts, average rally length, shot mix, winner/error attribution, and a ranked list of top rallies. Each top rally shows its video timestamp and index score. Summary timestamps are for reference and do not seek the player.
 
 CSV must preserve the shuttle-insights-compatible fields:
 
@@ -140,7 +140,7 @@ Rally-level fields may be appended in a documented section/record shape: rally i
 
 Synchronization must require no user interaction with the YouTube player:
 
-1. The content script observes the page's current `HTMLVideoElement` and uses `HTMLVideoElement.requestVideoFrameCallback` when available. It reads `mediaTime`, presentation metadata, dimensions, and playback state; it never assigns `currentTime`, `paused`, `muted`, `playbackRate`, `src`, or player styles.
+1. The content script observes the page's current `HTMLVideoElement` and uses `HTMLVideoElement.requestVideoFrameCallback` when available. It reads `mediaTime`, presentation metadata, dimensions, and playback state; the runtime never writes playback properties or player styles. Only explicit rally-bar and playhead actions in the Match editor or separate review panel can assign `currentTime`.
 2. Frames are sampled/throttled by wall-clock and media time, then transferred to the MV3 offscreen analysis document. Inference runs off the page UI thread. Results are keyed by media timestamp/rally id.
 3. The sibling overlay is positioned from the video element's client rect and re-anchored with `ResizeObserver`/DOM observation for theater/fullscreen/resolution changes. All court coordinates are normalized before display.
 4. The renderer consumes the newest result whose timestamp is at or before the current media time. If inference is behind, retain the last result, show its age, and skip work; never wait by blocking playback and never seek to catch up.
@@ -188,7 +188,7 @@ All components are normalized to 0–1:
 - `outcome_pressure`: `1.0` for a winner or forced-error finish at a tight/game-point score, `0.7` for a winner or forced-error finish in an ordinary score state, `0.4` for an ordinary classified rally end, and `0` when the outcome is unclassified. If score OCR is unavailable, use the ordinary-state value and mark the component partial.
 - `mean_tracking_confidence`: mean of the accepted stroke/trajectory confidence values in the rally; missing values reduce confidence rather than becoming 1.
 
-Show the score, component tooltip, sample size, and source timestamp wherever the index is displayed. A top-rally row can expose a timestamp for human review; v1 does not programmatically seek the player.
+Show the score, component tooltip, sample size, and source timestamp wherever the index is displayed. A top-rally row can expose a timestamp for human review; the row does not seek the player.
 
 ### In/out line-call check
 
@@ -325,8 +325,8 @@ both detectors on your own footage is in
 assign playback properties, call player controls, or style the video.
 
 **Label it myself** opens the Match editor with a folding Rally timeline above Shot labels. Check **First 3 shots** separately in Match summary. A second panel for the same rally-boundary review is available from **Settings →
-Developer tools** and is off by default. It reuses that playback/anchoring
-boundary and video-local state for a synchronized, zoomable/scrollable interval
+Developer tools** and is off by default. It reuses the same anchoring
+and video-local state for a synchronized, zoomable/scrollable interval
 timeline with pointer, keyboard, and exact numeric edge editing, durable
 add/remove actions, completion gating, and canonical local JSON import/export.
 It stores no media. The schema and workflow are documented in

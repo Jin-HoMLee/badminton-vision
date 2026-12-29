@@ -658,6 +658,7 @@ test("an eligible opening can be checked while another rally is pending", async 
   let response;
   page.chrome.runtime = { sendMessage(message, callback) { response = send(message).then(callback); } };
   assert.match(page.app.text, /Provisional totals/);
+  assert.match(page.app.nodes.find(node => node["aria-label"] === "Check rally").text, /Rally 2 · 19:56.592/);
   page.button("Confirm first 3 shots").click();
   await response;
   page.respond();

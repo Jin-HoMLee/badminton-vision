@@ -53,10 +53,11 @@ rules, ranked exports, Shots CSV and manual shot labels are unchanged.
 
 The widget uses the content script's existing video discovery, replacement, SPA
 navigation, rendered-video anchoring, and media-time updates. The blue playhead
-tracks the active `HTMLVideoElement.currentTime`. Dragging that playhead (or an
-empty stretch of the timeline track) assigns `currentTime` so the YouTube video
-follows the help line. This is the only intentional playback write from the
-widget: it does not touch `paused`, `muted`, `playbackRate`, `src`, player
+tracks the active `HTMLVideoElement.currentTime`. In either timeline, clicking a
+retained rally bar seeks to its start. Clicking or dragging the playhead or
+empty track seeks to the chosen time. Only these actions assign `currentTime`.
+Selecting a shot or returning from Match summary never seeks. Neither panel
+changes `paused`, `muted`, `playbackRate`, `src`, player
 geometry, or player styles. Play, pause, rate, theater, and fullscreen remain
 YouTube controls.
 

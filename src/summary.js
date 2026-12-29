@@ -95,6 +95,7 @@
     model.range = doc.source.reviewWindow;
     model.complete = status.complete;
     model.checkable = api.shotRows(doc, true, status);
+    model.intervalIds = doc.intervals.map(function (item) { return item.id; });
     model.pending = status.unresolved.length;
     var blockers = [];
     if (status.overlaps.length) blockers.push("Resolve overlapping rallies.");
@@ -266,7 +267,7 @@
     var button = disclosureButton(key, id, rallyId == null ? title : count, panel, title);
     return { button: button, panel: panel };
   }
-  function openingCheck(groups) {
+  function openingCheck(groups, intervalIds) {
     var map = (storedState.openingsByVideo || {})[openingKey];
     var version = (storedState.matchVersions || {})[openingKey] || "";
     var entries = groups.map(function (group) { return window.BVAnalysis.opening(group, openingKey, map); });
@@ -277,7 +278,8 @@
     function refresh(message) { checkNotice = message || ""; reviewSnapshot = null; render(); }
     var selector = ui.el("select", { "aria-label": "Check rally", onChange: function (event) {
       selectedOpening = event.target.value; refresh();
-    } }, entries.map(function (entry, number) {
+    } }, entries.map(function (entry) {
+      var number = intervalIds.indexOf(entry.group.id);
       return ui.el("option", { value: entry.group.id }, ["Rally " + (number + 1) + " · " + window.BVRallyLabeler.formatSeconds(entry.group.start / 1000)]);
     }));
     selector.value = id;
@@ -331,7 +333,7 @@
     var breakdown;
     if (model.checkable && model.checkable.length) {
       breakdown = window.BVAnalysis.groupLabels(model.checkable, records);
-      details.push(openingCheck(breakdown.groups));
+      details.push(openingCheck(breakdown.groups, model.intervalIds));
     }
     if (model.rows.length) {
       var actions = { approve: "Approved", correction: "Corrected", addition: "Added" };
