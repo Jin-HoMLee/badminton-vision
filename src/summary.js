@@ -72,7 +72,8 @@
     };
   }
   function reviewedRallies(raw, videoKey) {
-    if (!raw.settings || raw.settings.rallyLabelerEnabled !== true) return null;
+    if (!raw.settings?.rallyLabelerEnabled && !raw.videoKey && !raw.videoUrl) return null;
+    if (!raw.settings?.rallyLabelerEnabled && !window.BVState.rallyReviewForVideo(raw, videoKey)) return null;
     var api = window.BVRallyLabeler;
     var model = { count: 0, rows: [], reason: "Open Match summary from the matching video." };
     if (!videoKey || !videoKey.startsWith("youtube:") || !(raw.videoKey || raw.videoUrl) || !matchesVideo(raw, videoKey)) return model;
@@ -93,6 +94,8 @@
     var status = api.completion(doc);
     model.range = doc.source.reviewWindow;
     model.complete = status.complete;
+    model.checkable = api.shotRows(doc, true, status);
+    model.intervalIds = doc.intervals.map(function (item) { return item.id; });
     model.pending = status.unresolved.length;
     var blockers = [];
     if (status.overlaps.length) blockers.push("Resolve overlapping rallies.");
@@ -138,7 +141,7 @@
     var attack = ["Smash", "Half Smash", "Net Kill"].includes(shot);
     var tone = attack ? "Attack" : shot === "Lift" ? "Defence" : shot === "Drive" ? "Neutral" : "";
     var name = legend ? tone : shot || "Unclassified";
-    if (!tone) return ui.el("strong", {}, [name]);
+    if (!tone) return ui.el("strong", {}, [ui.icon(shot), name]);
     var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true");
     var path = document.createElementNS("http://www.w3.org/2000/svg", "path");
@@ -216,7 +219,7 @@
           i ? null : ui.el("small", {}, [[shot.type, shot.placement].filter(Boolean).join(" · ")])]);
       })));
       children.push(ui.el("div", { className: "bv-pattern-line" }, [ui.el("strong", {}, [entries.length + " of " + side.total])].concat(entries.map(timeLink))));
-    } else children.push(ui.el("p", {}, ["In Manual labeling, mark the serve, return and third shot, then confirm the opening."]));
+    } else children.push(ui.el("p", {}, ["Label the serve, return and third shot, then check them above."]));
     children.push(side ? exclusions("Not counted", side.excluded) : null, exclusions("Server not assigned", model.unassigned));
     return ui.el("section", { className: "bv-patterns" }, children);
   }
@@ -250,7 +253,8 @@
     var list = ui.el("ul", { className: "bv-saved-labels", "aria-label": title }, items.map(function (item) {
       var record = item.record;
       var clock = record.invalidStart || record.startSec == null ? "Time unknown" : time(record.startSec);
-      if (record.endSec != null && !record.invalidEnd) clock += " – " + time(record.endSec);
+      var end = item.until == null ? record.endSec : item.until;
+      if (end != null && !record.invalidEnd) clock += " – " + time(end);
       var player = record.player;
       if (!player || /^(unknown|n\/a)$/i.test(player)) player = "Player unknown";
       if (/^[AB]$/.test(player)) player = "Player " + player;
@@ -262,6 +266,53 @@
     var panel = rallyId == null ? list : ui.el("tr", {}, [ui.el("td", { colspan: 6 }, [list])]);
     var button = disclosureButton(key, id, rallyId == null ? title : count, panel, title);
     return { button: button, panel: panel };
+  }
+  function openingCheck(groups, intervalIds) {
+    var map = (storedState.openingsByVideo || {})[openingKey];
+    var version = (storedState.matchVersions || {})[openingKey] || "";
+    var entries = groups.map(function (group) { return window.BVAnalysis.opening(group, openingKey, map); });
+    var current = entries.find(function (entry) { return entry.group.id === selectedOpening; }) || entries[0];
+    var id = selectedOpening = current.group.id;
+    var i = entries.indexOf(current);
+    var next = entries.slice(i + 1).concat(entries.slice(0, i)).find(function (entry) { return entry.signature && !entry.confirmed; });
+    function refresh(message) { checkNotice = message || ""; reviewSnapshot = null; render(); }
+    var selector = ui.el("select", { "aria-label": "Check rally", onChange: function (event) {
+      selectedOpening = event.target.value; refresh();
+    } }, entries.map(function (entry) {
+      var number = intervalIds.indexOf(entry.group.id);
+      return ui.el("option", { value: entry.group.id }, ["Rally " + (number + 1) + " · " + window.BVRallyLabeler.formatSeconds(entry.group.start / 1000)]);
+    }));
+    selector.value = id;
+    patternControls.set("opening-selector", selector);
+    function confirm() {
+      chrome.runtime.sendMessage({ type: "CHECK_OPENING", key: openingKey, rally: id, version: version,
+        previous: map && map[id] || "", signature: current.confirmed ? "" : current.signature }, function (ok) {
+        checkNotice = chrome.runtime.lastError || !ok ? "Opening check not saved. Check the latest labels and try again." : "";
+        reviewSnapshot = null; readStorage();
+      });
+    }
+    async function edit() {
+      var tabId = Number(new URLSearchParams(window.location.search).get("tab"));
+      try {
+        var tabs = await chrome.tabs.query({ url: ["*://www.youtube.com/*", "*://youtube.com/*", "*://m.youtube.com/*"] });
+        var tab = tabs.find(function (item) { return (!tabId || item.id === tabId) && window.BVState.videoKeyForUrl(item.url) === openingKey; });
+        if (!tab || !(await chrome.tabs.sendMessage(tab.id, { type: "EDIT_RALLY", key: openingKey, rally: id }))?.ok) throw Error();
+        await chrome.tabs.update(tab.id, { active: true });
+        await chrome.windows.update(tab.windowId, { focused: true });
+      } catch (_) { refresh("Open the matching video and its Match editor first."); }
+    }
+    return ui.el("section", { className: "bv-opening-check" }, [
+      ui.el("h3", {}, [ui.icon("Serve"), "First 3 shots"]), selector,
+      ui.button("Next unchecked", { icon: "arrow-right", size: "sm", disabled: !next, onClick: function () { selectedOpening = next.group.id; refresh(); } }),
+      ui.el("ol", {}, current.shots.map(function (shot, index) {
+        var item = current.group.items[index], time = window.BVRallyLabeler.formatSeconds;
+        return ui.el("li", {}, [["Serve", "Return", "Third shot"][index] + " · " + (shot.player || "Unknown") + " ", cue(shot.shot),
+          " " + [shot.type, shot.placement, time(shot.start), item.until != null ? "– " + time(item.until) : ""].filter(Boolean).join(" ")]);
+      })),
+      ui.el("p", { role: "status" }, [checkNotice || (current.confirmed ? "Confirmed" : current.signature ? "No contact skipped between serve, return and third shot?" : current.reason)]),
+      current.signature ? ui.button(current.confirmed ? "Undo confirmation" : "Confirm first 3 shots", { icon: current.confirmed ? "undo" : "check", size: "sm", onClick: confirm }) : null,
+      ui.button("Edit labels", { icon: "pencil", size: "sm", onClick: edit })
+    ]);
   }
   function reviewedBlock(model, records) {
     if (!model) return null;
@@ -279,10 +330,14 @@
         ui.stat("Average", seconds(model.totals.mean), "s"), ui.stat("Longest", seconds(model.totals.longest), "s")
       ]));
     }
+    var breakdown;
+    if (model.checkable && model.checkable.length) {
+      breakdown = window.BVAnalysis.groupLabels(model.checkable, records);
+      details.push(openingCheck(breakdown.groups, model.intervalIds));
+    }
     if (model.rows.length) {
       var actions = { approve: "Approved", correction: "Corrected", addition: "Added" };
       var labels = ["Rally", "Start", "End", "Duration", "Review"];
-      var breakdown = window.BVAnalysis.groupLabels(model.rows, records);
       details.push(patterns(breakdown.groups));
       if (records.length) labels.push("Manual labels");
       var body = [];
@@ -399,6 +454,7 @@
       body
     ]);
   }
+  var selectedOpening = new URLSearchParams(window.location.search).get("rally"), checkNotice = "";
   var from = new URLSearchParams(window.location.search).get("from");
   var openingKey = /^https?:\/\//i.test(from) ? window.BVState.videoKeyForUrl(from) : null;
   var review = null;
@@ -492,8 +548,8 @@
     var before = [header, runtimeNotice, manualDatasetBlock(manualSummary)];
     var after = [overview, mixes, topRallies, landingMap];
     // A confirmation can change without altering a single label or rally.
-    var snapshot = review && JSON.stringify([review, manualSummary.records,
-      review.rows.length && (storedState.openingsByVideo || {})[openingKey]]);
+    var snapshot = review && JSON.stringify([review, manualSummary.records, (storedState.matchVersions || {})[openingKey],
+      (storedState.openingsByVideo || {})[openingKey]]);
     if (snapshot && snapshot === reviewSnapshot) {
       // A detached button loses an in-progress pointer or Space press, even
       // if the replacement regains focus before release.
@@ -522,7 +578,6 @@
       if (Boolean(next) !== Boolean(review)) source = next ? "reviewed" : "ranked";
       review = next;
       // Never normalize a projection that has already merged unscoped event IDs.
-      // The collector reads only label containers, not disabled review maps.
       storedState = raw;
       runtimeStatus = !readError && result.bvRuntimeStatus || null;
       render();

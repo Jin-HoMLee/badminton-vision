@@ -1,3 +1,4 @@
+import { matchWorker } from "./match-worker.mjs";
 import rallyModel from "../src/rally-labeler.js";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -172,7 +173,7 @@ class FakeDocument extends FakeNode {
   }
 }
 
-async function createSession({ videoUrl = "https://www.youtube.com/watch?v=real-match", bundle = false, storedState = { videoKey: "youtube:real-match", enabled: false, seeded: false }, runtimeError = null, videoPresent = true } = {}) {
+async function createSession({ useWorker = false, videoUrl = "https://www.youtube.com/watch?v=real-match", bundle = false, storedState = { videoKey: "youtube:real-match", enabled: false, seeded: false }, runtimeError = null, videoPresent = true } = {}) {
   const documentRef = new FakeDocument();
   const video = videoPresent ? new FakeNode("video") : null;
   if (video) {
@@ -214,6 +215,22 @@ async function createSession({ videoUrl = "https://www.youtube.com/watch?v=real-
       }
     }
   };
+  const storage = { bvState: structuredClone(storedState) };
+  let notify, worker, pending = [];
+  if (useWorker) {
+    worker = matchWorker(storage, (...args) => notify(...args));
+    chromeApi.storage.onChanged = { addListener(fn) { notify = fn; } };
+    chromeApi.runtime.id = "offline";
+    let hydrated = false;
+    chromeApi.storage.local.get = (_keys, callback) => {
+      if (hydrated) callback(structuredClone(storage));
+      else { hydrated = true; storageReads.push(callback); }
+    };
+    chromeApi.runtime.sendMessage = (message, callback) => {
+      if (message.type !== "STORE_MATCH") return callback?.();
+      pending.push(worker.send(message).then(callback));
+    };
+  }
   const context = vm.createContext({
     console,
     document: documentRef,
@@ -230,7 +247,7 @@ async function createSession({ videoUrl = "https://www.youtube.com/watch?v=real-
       disconnect() {}
     },
     ResizeObserver: class { observe() {} disconnect() {} },
-    crypto: { randomUUID: () => "test-session" }
+    crypto: useWorker ? globalThis.crypto : { randomUUID: () => "test-session" }
   });
   context.window = context;
   context.addEventListener = (name, listener) => { (windowListeners[name] ||= []).push(listener); };
@@ -270,6 +287,8 @@ async function createSession({ videoUrl = "https://www.youtube.com/watch?v=real-
     storageReads,
     storageWrites,
     context,
+    worker, storage,
+    async drain() { while (pending.length) await Promise.all(pending.splice(0)); },
     messageListeners,
     get onMessage() { return onMessage; },
     get runtimeStarts() { return runtimeStarts; },
@@ -3067,11 +3086,11 @@ test("long imported reviews keep every unresolved rally reachable while timeline
   const review = {
     schema: "badminton-vision.rally-review",
     version: 1,
-    source: { id: "bwf-ws-2026", label: "BWF World Championships 2026", videoKey: "youtube:real-match", videoUrl: "https://www.youtube.com/watch?v=99riPBazzfk", reviewWindow: { startSec: 1050.5, endSec: 1351.7 } },
+    source: { id: "bwf-ws-2026", label: "BWF World Championships 2026", videoKey: "youtube:99riPBazzfk", videoUrl: "https://www.youtube.com/watch?v=99riPBazzfk", reviewWindow: { startSec: 1050.5, endSec: 1351.7 } },
     intervals: starts.map((start, index) => ({ id: "bwf-ws-2026:rally-" + String(index + 1).padStart(3, "0"), sourceId: "bwf-ws-2026", original: { startSec: start, endSec: ends[index] }, corrected: { startSec: start, endSec: ends[index] }, action: ["approve", "removal", "removal", "approve", "correction", "approve", "removal", "approve", "approve", "approve"][index], comment: ["", "Replay of the last rally.", "Camera angle after the interval.", "", "Cropped replay start.", "", "Replay of last rally.", "", "", ""][index], verifier: ["", "Jin-Ho", "Jin-Ho", "", "Jin-Ho", "", "Jin-Ho", "", "", ""][index], verifiedAt: "2026-09-22T09:00:00Z" })),
     controls: []
   };
-  const session = await createSession({ storedState: { videoKey: "youtube:real-match", settings: { rallyLabelerEnabled: true }, rallyReviewsByVideo: { "youtube:real-match": review } } });
+  const session = await createSession({ videoUrl: review.source.videoUrl, storedState: { videoKey: "youtube:99riPBazzfk", settings: { rallyLabelerEnabled: true }, rallyReviewsByVideo: { "youtube:99riPBazzfk": review } } });
   session.flushStorage();
   let panel = session.overlayRoot().querySelector('[data-bso-panel="rallyLabeler"]');
   const bars = panel.querySelectorAll(".bv-rally-interval");
@@ -3959,7 +3978,7 @@ test("verified review blocks overlapping drafts after import and undo, with non-
 });
 
 // First-three review uses the same saved shots as ordinary labeling, never a second set.
-test("doubles openings constrain replies, preserve drafts and revoke confirmation even after undo", async () => {
+test("doubles labels allow every hitter, preserve drafts and revoke confirmation even after undo", async () => {
   const videoKey = "youtube:real-match";
   const review = {
     source: { id: "club", videoKey, videoUrl: "https://www.youtube.com/watch?v=real-match", reviewWindow: { startSec: 0, endSec: 30 } },
@@ -3968,61 +3987,56 @@ test("doubles openings constrain replies, preserve drafts and revoke confirmatio
   };
   const labels = ["Serve", "Lift", "Smash"].map((shot, i) => ({ eventId: `s${i}`, shot, player: ["A1", "B2", "A2"][i], startSec: 10 + i, source: "manual" }));
   labels.push({ eventId: "fourth", shot: "Drive", player: "B2", startSec: 13, source: "manual" });
-  const live = await createSession({ storedState: { videoKey, enabled: true, labeling: true, settings: { rallyLabelerEnabled: true },
+  const live = await createSession({ useWorker: true, storedState: { videoKey, enabled: true, labeling: true, settings: { rallyLabelerEnabled: true },
     rallyReviewsByVideo: { [videoKey]: rallyModel.normalizeDocument(review) }, manualLabelsByVideo: { [videoKey]: labels } } });
   live.flushStorage();
   const panel = () => live.overlayRoot().querySelector(".bv-label-panel");
   const click = label => buttonWithText(panel(), label).click();
   const pick = selector => panel().querySelector(selector).click();
   const players = () => panel().querySelectorAll("[data-bso-player-id]").map(b => b.getAttribute("data-bso-player-id"));
-  const state = () => live.storageWrites.at(-1).bvState;
+  const state = () => live.storage.bvState;
   const confirmation = () => state().openingsByVideo?.[videoKey]?.r1;
   const saved = () => state().manualLabelsByVideo[videoKey].find(label => label.eventId === "s0");
   click("Doubles");
   assert.deepEqual(players(), ["A1", "A2", "B1", "B2"]);
   live.video.currentTime = 8;
   pick('[data-bso-event-id="fourth"]');
-  click("First 3 shots");
-  assert.equal(buttonWithText(panel(), "Save correction"), undefined);
-  assert.equal(buttonWithText(panel(), "Delete label"), undefined);
-  assert.match(textOf(panel().querySelector("[data-player-choices]")), /inside this rally/);
-  live.onMessage({ type: "SET_PANELS", panels: { feed: true }, requestId: "later-shot" });
-  live.overlayRoot().querySelector('[data-bso-panel="feed"]').querySelector('[data-bso-event-id="fourth"]').click();
-  assert.equal(panel().querySelector('[aria-label="Check rally"]'), null);
-  assert.match(textOf(panel().querySelector("[data-pending]")), /Drive/);
-  click("First 3 shots");
+  // Match editor: later contacts remain editable and the opening check lives only in summary.
+  click("This rally");
+  assert.equal(panel().querySelectorAll("[data-bso-event-id]").length, 4);
+  assert.equal(buttonWithText(panel(), "Confirm first 3 shots"), undefined);
+  assert.equal(live.video.currentTime, 8);
   pick('[data-bso-event-id="s1"]');
-  assert.deepEqual(players(), ["B1", "B2"]);
-  pick('[data-bso-event-id="s2"]');
-  assert.deepEqual(players(), ["A1", "A2"]);
+  assert.deepEqual(players(), ["A1", "A2", "B1", "B2"]);
+  assert.match(panel().querySelector("[data-bso-label-window]").textContent, /Next shot/);
+  assert.equal(buttonWithText(panel(), "This rally").getAttribute("aria-checked"), "true");
   pick('[data-bso-event-id="s0"]');
   pick('[data-bso-shot="Serve"]');
   pick('[data-detail="Flick"]');
   pick('[data-detail="Outside"]');
-  const switchRally = () => panel().querySelector('[aria-label="Check rally"]').dispatchEvent({ type: "change", target: { value: "r2" } });
-  switchRally();
-  assert.equal(panel().querySelector('[aria-label="Check rally"]').value, "r1");
-  click("Delete label");
-  click("Close");
-  live.onMessage({ type: "OPEN_LABELING", requestId: "keep-edit" });
+  pick('[data-bso-event-id="s1"]');
+  click("Keep editing");
   click("Singles");
   pick('[data-bso-shot="Drop"]');
+  pick('[data-bso-event-id="s0"]');
+  assert.equal(panel().querySelector("[data-switch-shot]"), null, "a held edit must not offer a destructive switch");
   click("Doubles");
   assert.equal(panel().querySelector('[data-choice="serveType"]').textContent, "Flick");
-  click("All shots");
-  click("First 3 shots");
   assert.equal(saved().serveType, undefined);
-  click("Save correction");
+  pick("[data-bso-label-save]");
+  await live.drain();
   assert.equal(saved().serveType, "Flick");
   assert.equal(saved().servePlacement, "Outside");
   assert.equal(confirmation(), undefined);
-  live.context.chrome.runtime.lastError = { message: "QUOTA_BYTES quota exceeded" };
-  click("Confirm first 3 shots");
-  assert.match(textOf(panel()), /Opening check not saved/);
-  assert.ok(buttonWithText(panel(), "Confirm first 3 shots"));
-  live.context.chrome.runtime.lastError = null;
-  click("Confirm first 3 shots");
-  assert.ok(confirmation());
+  const confirmInSummary = async () => {
+    await live.drain();
+    const api = live.context.BVAnalysis;
+    const group = api.groupLabels([{ rally_id: "r1", start_sec: 10, end_sec: 20 }], api.normalizeManualLabels(state(), { videoKey })).groups[0];
+    const signature = api.opening(group, videoKey).signature;
+    assert.equal(await live.worker.send({ type: "CHECK_OPENING", key: videoKey, rally: "r1", previous: "", version: state().matchVersions[videoKey], signature }), true);
+    assert.ok(confirmation());
+  };
+  await confirmInSummary();
   const checked = confirmation();
   const foreign = { ...saved(), videoKey: "youtube:other", shot: "Clear" };
   live.onMessage({ type: "STATE_UPDATE", state: { ...state(), manualLabels: [foreign] } });
@@ -4032,7 +4046,6 @@ test("doubles openings constrain replies, preserve drafts and revoke confirmatio
   toggleReview(false);
   assert.equal(confirmation(), checked);
   toggleReview(true);
-  click("First 3 shots");
   const rallyPanel = () => live.overlayRoot().querySelector('[data-bso-panel="rallyLabeler"]');
   const replacement = rallyModel.normalizeDocument(review);
   replacement.intervals[0].comment = "Different review of the same exchange";
@@ -4041,46 +4054,46 @@ test("doubles openings constrain replies, preserve drafts and revoke confirmatio
   input.files = [{ text: async () => rallyModel.serialize(replacement) }];
   input.dispatchEvent({ type: "change" });
   await Promise.resolve();
+  await live.drain();
   assert.equal(confirmation(), undefined);
   for (const action of ["Undo", "Redo"]) {
-    click("Confirm first 3 shots");
+    await confirmInSummary();
     assert.ok(confirmation());
     buttonWithText(rallyPanel(), action).click();
+    await live.drain();
     assert.equal(confirmation(), undefined);
   }
-  click("Confirm first 3 shots");
+  await confirmInSummary();
   pick('[data-bso-event-id="s1"]');
-  switchRally();
-  assert.equal(panel().querySelector('[aria-label="Check rally"]').value, "r2");
-  assert.equal(buttonWithText(panel(), "Delete label"), undefined);
   click("All shots");
   pick('[data-bso-event-id="s0"]');
-  click("First 3 shots");
-  assert.equal(panel().querySelector('[aria-label="Check rally"]').value, "r1");
   pick('[data-bso-shot="Clear"]');
-  click("Save correction");
+  pick("[data-bso-label-save]");
+  await live.drain();
   assert.equal(saved().serveType, undefined);
   assert.equal(saved().servePlacement, undefined);
   assert.equal(confirmation(), undefined);
-  click("Undo");
+  buttonWithText(panel().querySelector(".bv-file-bar"), "Undo").click();
+  await live.drain();
   assert.equal(saved().serveType, "Flick");
   assert.equal(confirmation(), undefined);
   pick('[data-bso-event-id="s0"]');
   pick('[data-bso-player-id="B1"]');
-  click("Save correction");
+  pick("[data-bso-label-save]");
+  await live.drain();
   pick('[data-bso-event-id="s1"]');
-  assert.deepEqual(players(), ["A1", "A2"]);
+  assert.deepEqual(players(), ["A1", "A2", "B1", "B2"]);
   assert.equal(state().manualLabelsByVideo[videoKey].find(label => label.eventId === "s1").player, "B2");
   click("Cancel");
   live.video.currentTime = 10.5;
   click("Start");
-  assert.deepEqual(players(), ["A1", "A2"]);
+  assert.deepEqual(players(), ["A1", "A2", "B1", "B2"]);
   pick('[data-bso-player-id="A2"]');
   pick('[data-bso-shot="Drive"]');
   live.video.currentTime = 11.5;
   click("Start");
-  assert.deepEqual(players(), ["B1", "B2"]);
-  assert.equal(panel().querySelector("[data-bso-label-save]").disabled, true);
+  assert.deepEqual(players(), ["A1", "A2", "B1", "B2"]);
+  assert.equal(panel().querySelector("[data-bso-label-save]").disabled, false);
 });
 
 // Rights restrictions must be reflected in the open form, not just in the export.
@@ -4250,4 +4263,201 @@ test("hitter display agrees across the editor and both feeds until an explicit c
   buttonWithText(panel(), "Save correction").click();
   assert.deepEqual([saved().player, saved().player_id], ["B2", "B2"]);
   assert.match(textOf(row(panel(), "return")), /B2/);
+});
+
+// Match editor: reproduce the reviewed singles exchange without enabling Developer tools.
+test("player timeline previews linked ends and exclusions without seeking or changing raw labels", async () => {
+  const { broadcasts: [sample] } = JSON.parse(await readFile("corpus/rally-review.json", "utf8"));
+  const videoKey = `youtube:${new URL(sample.url).searchParams.get("v")}`;
+  const review = rallyModel.normalizeDocument({
+    source: { id: sample.broadcast, videoKey, videoUrl: sample.url, reviewWindow: { startSec: 1177, endSec: 1184 } },
+    intervals: [sample.evidence[3]]
+  });
+  const labels = [
+    { eventId: "serve-b", shot: "Serve", player: "B", startSec: 1177.2, endSec: 1177.8, source: "manual" },
+    { eventId: "clear", shot: "Clear", player: "A", startSec: 1178.36, source: "manual" }
+  ];
+  const session = await createSession({ videoUrl: sample.url, storedState: { videoKey, labeling: true,
+    rallyReviewsByVideo: { [videoKey]: review }, manualLabelsByVideo: { [videoKey]: labels } } });
+  session.flushStorage();
+  const panel = () => session.overlayRoot().querySelector(".bv-label-panel");
+  const mark = id => panel().querySelector(`[data-shot-id="${id}"]`);
+  assert.equal(session.overlayRoot().querySelector(".bv-rally-labeler-panel"), null);
+  assert.equal(mark("serve-b").getAttribute("data-side"), "B");
+  assert.match(mark("serve-b").getAttribute("aria-label"), /19:37.200 – 19:38.360/);
+  const clock = session.video.currentTime;
+  mark("clear").click();
+  assert.equal(session.video.currentTime, clock);
+  assert.match(panel().querySelector("[data-bso-label-window]").textContent, /19:44.000 · Rally end/);
+  const edge = panel().querySelector("[data-bso-rally-end-input]");
+  edge.value = "19:38.000";
+  edge.dispatchEvent({ type: "change", target: edge });
+  assert.match(mark("serve-b").getAttribute("aria-label"), /19:38.000/);
+  const replies = [];
+  const returnFromSummary = () => session.onMessage({ type: "EDIT_RALLY", key: videoKey, rally: review.intervals[0].id }, {}, reply => replies.push(reply.ok));
+  returnFromSummary();
+  assert.deepEqual(replies, [false], "a pending timing preview blocks the summary return");
+  assert.match(textOf(panel().querySelector(".bv-feed")), /Outside/);
+  buttonWithText(panel(), "Cancel timing").click();
+  assert.match(mark("clear").getAttribute("aria-label"), /19:44.000/);
+  returnFromSummary();
+  assert.deepEqual(replies, [false, true]);
+  assert.equal(session.video.currentTime, clock);
+  const saved = session.storageWrites.at(-1).bvState;
+  assert.equal(saved.manualLabelsByVideo[videoKey][0].endSec, 1177.8);
+  assert.equal(saved.rallyReviewsByVideo[videoKey].intervals[0].id, review.intervals[0].id);
+  assert.equal(session.runtimeStarts, 0);
+});
+
+// A rejected worker write must not become a phantom label or lose the retry.
+test("first-use editor retries a rejected save and adds the first rally without developer tools", async () => {
+  const videoKey = "youtube:real-match";
+  const session = await createSession({ useWorker: true, storedState: { videoKey, labeling: true } });
+  session.flushStorage();
+  await session.drain();
+  const panel = () => session.overlayRoot().querySelector(".bv-label-panel");
+  session.video.duration = 90;
+  session.video.currentTime = 12;
+  session.emitKey("s");
+  panel().querySelector('[data-bso-shot="Clear"]').click();
+  session.worker.failNext();
+  panel().querySelector("[data-bso-label-save]").click();
+  await session.drain();
+  assert.match(textOf(panel()), /not saved/i);
+  assert.match(panel().querySelector("[data-pending]").textContent, /Clear/);
+  assert.equal(session.storage.bvState.manualLabels.length, 0);
+  const recovery = panel().querySelector(".bv-panel-footer");
+  assert.ok(recovery?.parentNode === panel(), "save recovery must stay outside the scrolling editor body");
+  buttonWithText(recovery, "Retry save").click();
+  await session.drain();
+  assert.equal(session.storage.bvState.manualLabels.length, 1);
+  assert.equal(session.storage.bvState.manualLabels[0].shot, "Clear");
+  assert.doesNotMatch(textOf(panel()), /not saved/i);
+  buttonWithText(panel(), "Add missing rally").click();
+  await session.drain();
+  const saved = session.storage.bvState;
+  assert.equal(saved.settings.rallyLabelerEnabled, false);
+  assert.equal(saved.rallyReviewsByVideo[videoKey].intervals.length, 1);
+  const reloaded = await createSession({ storedState: saved });
+  reloaded.flushStorage();
+  assert.equal(reloaded.overlayRoot().querySelectorAll(".bv-shot-mark").length, 1);
+  assert.equal(session.runtimeStarts, 0);
+});
+
+// Both entry points share review data, never a scroller or a different rally's preview.
+test("rally previews own one interval and both panels share validation drafts", async () => {
+  const { broadcasts: [sample] } = JSON.parse(await readFile("corpus/rally-review.json", "utf8"));
+  const videoKey = `youtube:${new URL(sample.url).searchParams.get("v")}`;
+  const review = rallyModel.normalizeDocument({
+    source: { id: sample.broadcast, videoKey, videoUrl: sample.url, reviewWindow: { startSec: 1177, endSec: 1210 } },
+    intervals: sample.evidence.slice(3, 5)
+  });
+  const session = await createSession({ videoUrl: sample.url, storedState: { videoKey, labeling: true,
+    settings: { rallyLabelerEnabled: true }, rallyReviewsByVideo: { [videoKey]: review },
+    manualLabelsByVideo: { [videoKey]: [{ eventId: "serve-b", shot: "Serve", player: "B", startSec: 1177.2, source: "manual" }] } } });
+  session.flushStorage();
+  const editor = () => session.overlayRoot().querySelector(".bv-match-timeline");
+  const developer = () => session.overlayRoot().querySelector(".bv-rally-labeler-panel");
+  const scroll = panel => panel().querySelector("[data-bso-rally-scroll]");
+  buttonWithText(editor(), "Zoom in").click();
+  buttonWithText(editor(), "Pan later").click();
+  assert.ok(scroll(editor).scrollLeft > 0);
+  assert.equal(scroll(developer).scrollLeft || 0, 0);
+  const nudge = (panel, index) => panel().querySelectorAll(".bv-rally-edge")[index].dispatchEvent({ type: "keydown", key: "ArrowLeft" });
+  nudge(editor, 3);
+  assert.equal(editor().querySelector("[data-bso-rally-editor]").getAttribute("data-bso-rally-editor"), review.intervals[1].id);
+  nudge(developer, 1);
+  const manual = () => session.overlayRoot().querySelector(".bv-label-panel");
+  manual().querySelector('[data-bso-shot="Clear"]').click();
+  manual().querySelector('[data-bso-event-id="serve-b"]').click();
+  assert.equal(manual().querySelector("[data-switch-shot]"), null, "another rally is blocked before discarding the draft");
+  assert.equal(manual().querySelector('[data-bso-shot="Clear"]').getAttribute("aria-pressed"), "true");
+  editor().querySelector("[data-bso-rally-comment]").value = "The shuttle landed before the cut.";
+  editor().querySelector("[data-bso-rally-verifier]").value = "reviewer";
+  assert.equal(editor().querySelector("[data-bso-rally-end-input]").value, "20:07.400");
+  buttonWithText(editor(), "Save correction").click();
+  const persisted = session.storageWrites.at(-1).bvState.rallyReviewsByVideo[videoKey];
+  assert.equal(persisted.intervals[0].corrected.endSec, 1184);
+  assert.equal(persisted.intervals[1].corrected.endSec, 1207.4);
+  buttonWithText(editor(), "Add no-rally case").click();
+  const control = panel => panel().querySelector("[data-bso-rally-control]");
+  buttonWithText(control(editor), "Confirm expected result").click();
+  assert.match(control(editor).querySelector("[data-bso-rally-editor-error]").textContent, /comment/);
+  const input = control(editor).querySelector("[data-bso-rally-comment]");
+  input.value = "This window contains a rally.";
+  input.dispatchEvent({ type: "input" });
+  assert.equal(control(developer).querySelector("[data-bso-rally-comment]").value, input.value);
+  buttonWithText(developer(), "Remove no-rally case").click();
+  assert.ok(control(editor));
+  buttonWithText(control(editor), "Discard evidence changes").click();
+  buttonWithText(developer(), "Remove no-rally case").click();
+  assert.equal(control(editor), null);
+});
+
+// A second editor may save while a user is still choosing a shot.
+test("worker notifications refresh clean shots and protect a conflicting draft", async () => {
+  const videoKey = "youtube:real-match";
+  const live = await createSession({ useWorker: true, storedState: { videoKey, labeling: true } });
+  live.flushStorage();
+  await live.drain();
+  const panel = () => live.overlayRoot().querySelector(".bv-label-panel");
+  async function otherSave(shot, version) {
+    const state = structuredClone(live.storage.bvState);
+    state.manualLabelsByVideo[videoKey] = [{ eventId: "contact", source: "manual", player: "A", startSec: 12, shot }];
+    assert.equal(await live.worker.send({ type: "STORE_MATCH", key: videoKey, previous: state.matchVersions[videoKey] || "", version, checks: {}, state }), true);
+  }
+  await otherSave("Lift", "other-1");
+  panel().querySelector('[data-bso-event-id="contact"]').click();
+  panel().querySelector('[data-bso-shot="Drive"]').click();
+  await otherSave("Clear", "other-2");
+  assert.match(panel().querySelector("[data-pending]").textContent, /Drive/);
+  assert.match(textOf(panel()), /another tab/);
+  const recovery = panel().querySelector(".bv-panel-footer");
+  assert.ok(recovery?.parentNode === panel(), "save recovery must stay outside the scrolling editor body");
+  buttonWithText(recovery, "Keep a copy and refresh").click();
+  const copy = JSON.parse(panel().querySelector("[data-recovery-copy]").value);
+  assert.equal(copy.draft.shot, "Drive");
+  assert.equal(copy.draft.eventId, "contact");
+  assert.match(textOf(panel().querySelector(".bv-feed")), /Clear/);
+  assert.equal(live.storage.bvState.manualLabels[0].shot, "Clear");
+  live.video.duration = 90;
+  buttonWithText(panel(), "Add missing rally").click();
+  await live.drain();
+  await otherSave("Lift", "other-3");
+  panel().querySelector("[data-bso-rally-undo]").click();
+  await live.drain();
+  assert.equal(live.storage.bvState.rallyReviewsByVideo[videoKey].intervals.length, 0);
+  assert.equal(live.storage.bvState.manualLabels[0].shot, "Lift");
+});
+
+// A saved review with the wrong identity must never be treated as an empty one.
+test("first rally actions protect an unreadable saved review", async () => {
+  const videoKey = "youtube:real-match";
+  const review = rallyModel.createDocument({ sourceId: "practice", videoKey: "youtube:other", startSec: 0, endSec: 90 });
+  const live = await createSession({ storedState: { videoKey, labeling: true, settings: { rallyLabelerEnabled: true }, rallyReviewsByVideo: { [videoKey]: review } } });
+  live.video.duration = 90;
+  live.flushStorage();
+  const root = live.overlayRoot();
+  assert.match(textOf(root), /saved review.*different video/i);
+  assert.equal(buttonWithText(root, "Add missing rally"), undefined);
+  assert.equal(buttonWithText(root, "Start review for this video"), undefined);
+  assert.equal(live.storageWrites.at(-1).bvState.rallyReviewsByVideo[videoKey].source.videoKey, "youtube:other");
+});
+
+// Label it myself must reach recovery even when the previous close failed.
+test("a failed close write leaves Retry save reachable on reopening", async () => {
+  const live = await createSession({ useWorker: true, storedState: { videoKey: "youtube:real-match", labeling: true } });
+  live.flushStorage();
+  await live.drain();
+  live.worker.failNext();
+  live.emitKey("Escape");
+  await live.drain();
+  assert.equal(live.overlayRoot().querySelector(".bv-label-panel"), null);
+  live.onMessage({ type: "OPEN_LABELING" });
+  const retry = buttonWithText(live.overlayRoot(), "Retry save");
+  assert.ok(retry);
+  retry.click();
+  await live.drain();
+  assert.doesNotMatch(textOf(live.overlayRoot()), /not saved/i);
+  assert.equal(live.storage.bvState.labeling, true);
 });

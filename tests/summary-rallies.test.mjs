@@ -1,3 +1,4 @@
+import { matchWorker } from "./match-worker.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -57,7 +58,7 @@ function summary(initial = saved()) {
   const respond = () => reads.shift()(storage);
   respond();
   const button = (name = "Rallies CSV") => app.nodes.find(node => node.tag === "button" && node.text === name);
-  return { app, files, storage, respond, button, model: context.BVSummary.reviewedRallies, analysis: context.BVAnalysis,
+  return { app, files, storage, respond, button, chrome: context.chrome, model: context.BVSummary.reviewedRallies, analysis: context.BVAnalysis,
     refresh() { notify({ bvState: {} }, "local"); respond(); } };
 }
 
@@ -284,8 +285,8 @@ test("opening video owns manual statistics, details and both shot export paths b
     const shots = await page.csv("Shots");
     assert.deepEqual(shots.trim().split("\n").slice(1), expected);
     state.settings.rallyLabelerEnabled = false;
-    Object.defineProperty(state, "rallyReviewsByVideo", { get() { throw Error("disabled review read"); } });
     page.refresh();
+    assert.match(page.app.text, /First 3 shots/);
     assert.equal(await page.csv("Shots"), shots);
     const second = manualPage({ ...other, manualLabelsByVideo: state.manualLabelsByVideo });
     assert.match(second.app.text, /1 manual label ·/);
@@ -321,7 +322,7 @@ test("incomplete labels fit, overruns stay apart, and correcting or undoing a bo
   const counts = () => page.controls().map(node => node.text);
   assert.deepEqual(counts(), ["2 labels", "3 labels", "Not grouped (2)"]);
   assert.ok(page.controls().every(node => node["aria-expanded"] === "false"));
-  assert.match(page.open(0), /Player BServe19:37.200Player AClear19:38.360/);
+  assert.match(page.open(0), /Player BServe19:37.200 – 19:38.360Player AClear19:38.360 – 19:44.000/);
   assert.match(page.open(1), /Serve19:56.592.*Lift19:57.460.*Smash19:58.120/);
   assert.match(page.open(2), /Drive19:54.000Outside.*Player unknownBlock20:07.200 – 20:07.800Ends after.*005/);
   assert.match(page.app.text, /17\.908/);
@@ -334,8 +335,9 @@ test("incomplete labels fit, overruns stay apart, and correcting or undoing a bo
   assert.deepEqual(labels, original);
   labels.at(-1).endSec = 1207.4;
   page.refresh();
-  assert.match(page.open(1), /Block20:07.200 – 20:07.400/);
+  assert.match(page.open(1), /Block20:07.200 – 20:07.500/);
   assert.match(page.app.text, /17\.908/);
+  assert.equal(labels.at(-1).endSec, 1207.4);
   labels.at(-1).endSec = 1207.5;
   page.refresh();
   assert.match(page.open(1), /Block20:07.200 – 20:07.500/);
@@ -462,14 +464,14 @@ test("mixed manual and accepted Shots CSV ties keep saved order", async () => {
   assert.deepEqual(ids, labels.map(label => label.eventId));
 });
 
-test("malformed runtime strokes cannot prevent opt-out or hide valid shot rows", async () => {
+test("malformed runtime strokes cannot hide player review or hide valid shot rows", async () => {
   const { state } = comparison();
   const page = manualPage(state);
   page.open(0);
   state.settings.rallyLabelerEnabled = false;
   page.storage.bvRuntimeStatus = { result: { strokeEvents: [null, "invalid", { eventId: "runtime", shot: "Drop", startSec: 1193 }] } };
   page.refresh();
-  assert.doesNotMatch(page.app.text, /Reviewed rallies/);
+  assert.match(page.app.text, /Reviewed rallies/);
   const rows = (await page.csv("Shots")).trim().split("\n").slice(1);
   assert.equal(rows.length, 8);
   assert.match(rows[2], /,runtime,1193,1193.4,Drop/);
@@ -601,4 +603,82 @@ test("doubles patterns distinguish partner replies and every marked or unspecifi
   assert.equal(side.patterns.length, 40);
   assert.equal(side.returns.length, 1);
   assert.equal(side.total, 40);
+});
+
+// Match editor and Match summary share one local review, even with Developer tools off.
+test("summary checks only the chosen rally and rejects a stale edit from another editor", async () => {
+  const { state, labels, doc } = comparison();
+  const key = state.videoKey;
+  const id = doc.intervals[1].id;
+  state.settings.rallyLabelerEnabled = false;
+  const page = summary(state);
+  const worker = matchWorker(page.storage);
+  const { send } = worker;
+  let response;
+  page.chrome.runtime = { sendMessage(message, callback) { response = send(message).then(callback); } };
+  assert.equal(page.button("Confirm first 3 shots"), undefined, "the first rally has only two contacts");
+  page.button("Next unchecked").click();
+  worker.failNext();
+  page.button("Confirm first 3 shots").click();
+  await response;
+  page.respond();
+  assert.match(page.app.text, /Opening check not saved/);
+  page.button("Confirm first 3 shots").click();
+  await response;
+  page.respond();
+  assert.match(page.app.text, /1 of 1 openings confirmed/);
+  assert.deepEqual(Object.keys(page.storage.bvState.openingsByVideo[key]), [id]);
+  const signature = page.storage.bvState.openingsByVideo[key][id];
+  const queued = { type: "CHECK_OPENING", key, rally: id, previous: signature, signature: "", version: "" };
+  const other = saved(doubles);
+  assert.equal(await send({ type: "STORE_MATCH", state: other }), true);
+  assert.equal(await send(queued), false, "another video took over before the confirmation was written");
+  assert.equal(await send({ type: "STORE_MATCH", state }), true);
+  const stale = { type: "STORE_MATCH", key, state, checks: {}, previous: "", version: "second-editor" };
+  assert.equal(await send(stale), false, "a save based on unchecked labels cannot erase the check");
+  page.button("Undo confirmation").click();
+  await response;
+  page.respond();
+  assert.deepEqual(page.storage.bvState.openingsByVideo[key], {});
+  assert.deepEqual(page.storage.bvState.manualLabelsByVideo[key], labels);
+  assert.equal(await send(stale), true);
+  page.button("Confirm first 3 shots").click();
+  await response;
+  page.respond();
+  assert.match(page.app.text, /Opening check not saved/);
+  assert.equal(page.storage.bvState.openingsByVideo[key]?.[id], undefined);
+});
+
+// A pending review gates comparison and export, not checking an independent rally.
+test("an eligible opening can be checked while another rally is pending", async () => {
+  const { state, doc } = comparison();
+  doc.intervals[0].action = "unresolved";
+  const page = summary(state);
+  const { send } = matchWorker(page.storage);
+  let response;
+  page.chrome.runtime = { sendMessage(message, callback) { response = send(message).then(callback); } };
+  assert.match(page.app.text, /Provisional totals/);
+  assert.match(page.app.nodes.find(node => node["aria-label"] === "Check rally").text, /Rally 2 · 19:56.592/);
+  page.button("Confirm first 3 shots").click();
+  await response;
+  page.respond();
+  assert.ok(page.button("Undo confirmation"));
+  assert.doesNotMatch(page.app.text, /Patterns in the first 3 shots/);
+  assert.equal(page.button().disabled, true);
+});
+
+// A popup opening a second video must preserve pre-map labels and undo on the first.
+test("unversioned writes migrate the prior video without projecting foreign labels", async () => {
+  const { state, labels } = comparison();
+  const key = state.videoKey;
+  const other = saved(doubles);
+  const storage = { bvState: { videoKey: key, manualLabels: labels, lastEdit: { eventId: labels[0].eventId } } };
+  const { send } = matchWorker(storage);
+  await send({ type: "STORE_MATCH", state: other });
+  assert.deepEqual(storage.bvState.manualLabels, []);
+  assert.equal(storage.bvState.labelUndoByVideo[key].eventId, labels[0].eventId);
+  storage.bvState.manualLabelsByVideo[key].push({ ...labels[0], eventId: "foreign", videoKey: other.videoKey });
+  await send({ type: "STORE_MATCH", state: { videoKey: key } });
+  assert.deepEqual(storage.bvState.manualLabels.map(row => row.eventId), labels.map(row => row.eventId));
+  assert.equal(storage.bvState.lastEdit.eventId, labels[0].eventId);
 });

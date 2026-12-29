@@ -15,7 +15,8 @@
   var ACTIONS = ["unresolved", "approve", "correction", "addition", "removal"];
   var CONTROL_STATES = ["unresolved", "confirmed", "rejected"];
   var CONTROL_KINDS = ["empty-set", "inactive"];
-  var MAX_ZOOM = 32;
+  // A full match needs enough scale to distinguish contacts under a second apart.
+  var MAX_ZOOM = 1024;
 
   function clone(value) {
     if (value == null || typeof value !== "object") return value;
@@ -768,6 +769,19 @@
     return { ok: true, id: id, rangeKey: rangeKey, bounds: bounds, reason: "Save " + formatSeconds(bounds.startSec) + "–" + formatSeconds(bounds.endSec) + " as pending review. Detector accuracy is unmeasured." };
   }
 
+  // A conflict blocks export globally, but cannot unlink shots in a disjoint rally.
+  function shotRows(doc, reviewedOnly, status) {
+    if (!doc) return [];
+    status = status || completion(doc);
+    var conflicts = new Set(status.overlaps.flat().map(function (item) { return item.id; }));
+    return doc.intervals.flatMap(function (item) {
+      var bounds = effectiveBounds(item);
+      if (!bounds || conflicts.has(item.id)) return [];
+      if (reviewedOnly && (item.action === "unresolved" || !completeMetadata(item))) return [];
+      return [{ rally_id: item.id, start_sec: bounds.startSec, end_sec: bounds.endSec }];
+    });
+  }
+
   function addEstimate(documentValue, candidate) {
     if (!candidate || !candidate.ok) throw new TypeError("A completed synchronized estimate is required");
     var next = clone(documentValue);
@@ -801,6 +815,7 @@
     addControl: addControl,
     removeControl: removeControl,
     reviewControl: reviewControl,
+    shotRows: shotRows,
     completion: completion,
     missingMetadataFields: missingMetadataFields,
     serialize: serialize,

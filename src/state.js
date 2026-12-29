@@ -23,7 +23,7 @@
     // Rights/provenance records are canonical per-video records. They stay
     // separate from labels so CSV import cannot imply or upgrade clearance.
     sourceProvenanceByVideo: {},
-    // Developer-only rally-boundary reviews are separate from shot labels.
+    // The player timeline and developer panel share reviews, not shot drafts.
     // Each canonical JSON document is owned by its stable video key.
     rallyReviewsByVideo: {},
     // Intake receipts survive undo/import so repeat estimates cannot restore

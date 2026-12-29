@@ -2,25 +2,31 @@
 
 ## Mark shots and check the opening
 
-Use **Label it myself** for ordinary entry without inference. **All shots** lets you mark any shot in the match. Keep the same player names after changing ends: **Singles** offers A/B and **Doubles** offers A1/A2 against B1/B2. Choose a player again to clear the name. Switching formats never assigns players or changes a saved label.
+If saving fails, reopen **Label it myself** and choose **Retry save**. If another tab changed the match, **Keep a copy and refresh** loads its saved work without writing over it. Expand **Local edits before refresh** to read or download your previous labels, drafts in both formats, timing and evidence. This reference copy stays on the page until reload and is not an import file.
 
-1. Mark **Start** at contact and **End** if known. Choose one of the eleven strokes (keys 1–9 select the first nine). Expand **Dimensions** if needed.
+**Label it myself** opens the **Match editor** without inference. Drag the header, resize from the grip, or collapse the editor. Choose **Match format** once per video. **All shots** lets you mark any shot in the match. Keep the same player names after changing ends: **Singles** offers A/B and **Doubles** offers A1/A2 against B1/B2. Choose a player again to clear the name. Switching formats never assigns players or changes a saved label.
+
+1. Mark **Start** at contact. For an ungrouped shot you can also mark **End**. Choose one of the eleven strokes (keys 1–9 select the first nine). Expand **Dimensions** if needed.
 2. For **Serve**, optionally choose Short, Flick or High, then To the T (along the centre line), Middle (halfway across the receiving half-court), Across (angled out) or Outside (towards the sideline). Use the header to jump between steps. Choose a detail again to clear it. Changing to another stroke clears both details.
 3. Choose **Save label** beside the pending shot. Select a saved row to edit it, then **Save correction** or **Cancel**. Saving changes one shot, not the opening check.
-4. To check a rally, enable **Settings → Developer tools → Rally boundary review** on the same watch page. Check its bounds and review details, or use **Add missing rally**. In Manual labeling choose **First 3 shots** and select that rally. The same saved shots appear in time order. Only here, the return must come from the receiving side and the third shot from the server or their partner.
+4. Expand **Rally timeline**. Start or import a review if needed. Add a missing rally, adjust the edges, then open **Review details** to record the decision. **This rally** shows all matching shots, with no restriction on the hitter. **All shots** includes ungrouped labels. White is A, outlined black is B, and gray means unassigned. Select a shot bar, dot or list row without seeking. For a changed shot, save, discard or keep editing before switching.
+
+   Clear contacts run to the next hit or to the rally end. The numbers restart in each rally. Ties are not ordered by guesswork. Timing changes preview the affected shots before saving. Neither a derived end nor a rally correction rewrites a shot in the exported files. Fold the timeline to label shots alone. The optional developer panel uses the same saved review, not a second copy.
+
+   Open **Match summary → First 3 shots** once that rally is reviewed, even if another is pending. The return must come from the receiving side and the third shot from the server or their partner. **Next unchecked** finds another eligible opening. **Edit labels** returns to the selected rally without seeking.
 5. Choose **Confirm first 3 shots** only if you marked every contact from the serve through the third shot. A fifth-shot smash can look like the third shot if you skipped two contacts. Mark missing shots in All shots first. **Undo confirmation** keeps the labels. Changing the opening, its serve details or rally bounds requires a fresh check, even after undo. A later shot does not. Confirmations stay local to the video and never travel in an export.
 
 ## Compare returns
 
-Complete the enabled review, then open **See match summary · download data** from the same watch tab. Above the full Reviewed rallies table, **Patterns in the first 3 shots** compares confirmed openings by format and serving side. Choose a return bar to see the replies, then choose it again to clear the filter. Counts always use all confirmed openings on that side. The most frequent sequences appear first, earliest first on ties. Different hitters, strokes or serve details (including blanks) make separate patterns.
+Open **Match summary** from the editor header. Above the full Reviewed rallies table, **Patterns in the first 3 shots** compares confirmed openings by format and serving side. Choose a return bar to see the replies, then choose it again to clear the filter. Counts always use all confirmed openings on that side. The most frequent sequences appear first, earliest first on ties. Different hitters, strokes or serve details (including blanks) make separate patterns.
 
-The arrows show shot order. A red sword marks Smash, Half Smash and Net Kill, a blue shield marks Lift, and a grey flat arrow marks Drive. Other shots stay plain. These cues do not measure shuttle flight, rate a player or change Intention. Choose a time to open the rally without seeking. Unconfirmed openings, tied times, missing or conflicting shots and unassigned servers have separate explanations. A shot may end on the rally boundary, but an overrun appears only under **Not grouped**.
+The arrows show shot order. A red sword marks Smash, Half Smash and Net Kill, a blue shield marks Lift, and a grey flat arrow marks Drive. Other strokes use their shot symbols. These cues do not measure shuttle flight, rate a player or change Intention. Choose a time to open the rally without seeking. Unconfirmed openings, tied times, missing or conflicting shots and unassigned servers have separate explanations. A shot may end on the rally boundary, but an overrun appears only under **Not grouped**.
 
 **Export** and **Import** each offer CSV and JSON. Use the arrow keys and Enter, or Escape to dismiss. Open **Source rights & provenance** below them to review the source, then fold it to return to the draft. JSON keeps both serve details. Shots CSV keeps Serve but not its details; importing it preserves quick exchanges of the same stroke less than half a second apart only for distinct IDs and clearly different hitters in the same format. Repeated IDs still count as duplicates.
 
 ## Reproduced interaction
 
-The regression path is the normal playback-neutral flow: open **Manual labeling** from the overlay, mark **Start** and **End**, choose a shot family, optionally choose player identity/dimensions, save, and repeat for sequential shots.
+The regression path is the normal playback-neutral flow: open **Match editor** from the overlay, mark **Start** and **End**, choose a shot family, optionally choose player identity/dimensions, save, and repeat for sequential shots.
 
 The first interaction could succeed when it happened between UI updates. The captain-reported third/subsequent failure was reproducible when playback/runtime delivered an update while the form was open:
 
@@ -30,7 +36,7 @@ The first interaction could succeed when it happened between UI updates. The cap
 
 ## Reliability contract
 
-While Manual labeling is open, media/runtime updates patch the panel clock in place. Form controls update the current draft and their ARIA state in place, without retaining a panel or control reference. A completed new save persists the normalized record under `manualLabelsByVideo`, clears edit mode, resets a ready-for-next-label draft, and keeps the panel open. The explicit close actions are the normal close path. Existing-label edit, delete, undo, and CSV export retain their prior event-id/provenance and deterministic behavior.
+While Match editor is open, media/runtime updates patch the panel clock in place. Form controls update the current draft and their ARIA state in place, without retaining a panel or control reference. A completed new save persists the normalized record under `manualLabelsByVideo`, clears edit mode, resets a ready-for-next-label draft, and keeps the panel open. The explicit close actions are the normal close path. Existing-label edit, delete, undo, and CSV export retain their prior event-id/provenance and deterministic behavior.
 
 The focused regression path is in `tests/live-onboarding.test.mjs` (`manual labeling survives three sequential saves, rerenders, reload, and CRUD`). It creates three sequential labels, injects the update that previously masked the third interaction, exercises every third-label control, verifies the open/reset state and video-local reload, then verifies edit/delete/undo/export and unchanged playback fields.
 
