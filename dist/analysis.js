@@ -413,6 +413,11 @@
     return null;
   }
 
+  function playerText(player) {
+    if (player && typeof player === "object") player = firstValue(player, ["id", "name", "label", "side"]);
+    return textValue(player);
+  }
+
   function normalizeManualRecord(candidate, index, allowElapsedMinutes) {
     var record = candidate.record || {};
     var identity = candidate.identity || {};
@@ -434,8 +439,7 @@
         (typeof value === "string" && !/^\d+(?::\d+){0,2}(?:\.\d+)?$/.test(value.trim())));
     }
     var player = firstValue(record, ["player", "playerId", "player_id", "playerIdentity", "player_identity", "hitter", "side"]);
-    if (player && typeof player === "object") player = firstValue(player, ["id", "name", "label", "side"]);
-    player = textValue(player);
+    player = playerText(player);
     var dimensions = {};
     MANUAL_DIMENSIONS.forEach(function (dimension) {
       var value = valueFromDimension(record, dimension);
@@ -802,11 +806,11 @@
   var shotFamilies = ["Serve", "Clear", "Drop", "Smash", "Half Smash", "Lift", "Net Shot", "Net Kill", "Push", "Drive", "Block"];
   var serveOptions = { serveType: ["Short", "Flick", "High"], servePlacement: ["To the T", "Middle", "Across", "Outside"] };
   function playerAliases(record) {
-    return [record.player, record.playerId, record.player_id].filter(function (id) { return id != null && String(id).trim(); });
+    return [record.player, record.playerId, record.player_id].map(playerText).filter(Boolean);
   }
   function exportPlayer(record, fallback) {
     var aliases = playerAliases(record);
-    if (!aliases.length) return fallback || "";
+    if (!aliases.length) return playerText(fallback) || "";
     return aliases.every(function (id) { return id === aliases[0]; }) ? aliases[0] : hitter(record);
   }
   function hitter(record) {

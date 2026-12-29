@@ -2932,6 +2932,11 @@
       return null;
     }
 
+    function playerText(player) {
+      if (player && typeof player === "object") player = firstValue(player, ["id", "name", "label", "side"]);
+      return textValue(player);
+    }
+
     function normalizeManualRecord(candidate, index, allowElapsedMinutes) {
       var record = candidate.record || {};
       var identity = candidate.identity || {};
@@ -2953,8 +2958,7 @@
           (typeof value === "string" && !/^\d+(?::\d+){0,2}(?:\.\d+)?$/.test(value.trim())));
       }
       var player = firstValue(record, ["player", "playerId", "player_id", "playerIdentity", "player_identity", "hitter", "side"]);
-      if (player && typeof player === "object") player = firstValue(player, ["id", "name", "label", "side"]);
-      player = textValue(player);
+      player = playerText(player);
       var dimensions = {};
       MANUAL_DIMENSIONS.forEach(function (dimension) {
         var value = valueFromDimension(record, dimension);
@@ -3321,11 +3325,11 @@
     var shotFamilies = ["Serve", "Clear", "Drop", "Smash", "Half Smash", "Lift", "Net Shot", "Net Kill", "Push", "Drive", "Block"];
     var serveOptions = { serveType: ["Short", "Flick", "High"], servePlacement: ["To the T", "Middle", "Across", "Outside"] };
     function playerAliases(record) {
-      return [record.player, record.playerId, record.player_id].filter(function (id) { return id != null && String(id).trim(); });
+      return [record.player, record.playerId, record.player_id].map(playerText).filter(Boolean);
     }
     function exportPlayer(record, fallback) {
       var aliases = playerAliases(record);
-      if (!aliases.length) return fallback || "";
+      if (!aliases.length) return playerText(fallback) || "";
       return aliases.every(function (id) { return id === aliases[0]; }) ? aliases[0] : hitter(record);
     }
     function hitter(record) {
@@ -8417,12 +8421,23 @@
       return merged;
     }
 
+    function labelScope(videoKey) {
+      return videoKey !== UNSCOPED_LABEL_KEY && root.BVAnalysis ? root.BVAnalysis.videoScope(videoKey) : function () { return true; };
+    }
+
+    // Rows with conflicting video metadata remain in storage but never compete
+    // for an active event ID, even when replacing the projection on edit or undo.
+    function replaceProjection(map, key, labels) {
+      var inScope = labelScope(key);
+      map[key] = labels.concat((map[key] || []).filter(function (row) { return !inScope(row); }));
+    }
+
     function mergeRecords(base, additions, videoKey, options) {
       var result = [];
       var positions = Object.create(null);
-      var inScope = videoKey !== UNSCOPED_LABEL_KEY && root.BVAnalysis && root.BVAnalysis.videoScope(videoKey);
+      var inScope = labelScope(videoKey);
       function merge(record, index) {
-        if (record && inScope && !inScope(record)) return;
+        if (record && !inScope(record)) { result.push(clone(record)); return; }
         var value = normalizeLabel(record, index, videoKey, options);
         var id = String(value.eventId);
         if (positions[id] == null) {
@@ -8510,7 +8525,7 @@
     function labelsForVideo(stateOrMap, videoKey) {
       var map = stateOrMap && stateOrMap.manualLabelsByVideo ? stateOrMap.manualLabelsByVideo : stateOrMap;
       if (!map || videoKey == null || !Array.isArray(map[String(videoKey)])) return [];
-      return copyRecords(map[String(videoKey)]);
+      return copyRecords(map[String(videoKey)].filter(labelScope(String(videoKey))));
     }
 
     function stateForVideo(input, videoKey, options) {
@@ -8611,7 +8626,7 @@
         value.manualLabelsByVideo[UNSCOPED_LABEL_KEY] = mergeRecords(value.manualLabelsByVideo[UNSCOPED_LABEL_KEY], legacy, UNSCOPED_LABEL_KEY, labelOptions);
       }
       value.manualLabels = legacy.map(function (record, index) { return normalizeLabel(record, index, raw.videoKey || UNSCOPED_LABEL_KEY, labelOptions); });
-      if (raw.videoKey != null && value.manualLabelsByVideo[String(raw.videoKey)]) value.manualLabels = copyRecords(value.manualLabelsByVideo[String(raw.videoKey)]);
+      if (raw.videoKey != null && value.manualLabelsByVideo[String(raw.videoKey)]) value.manualLabels = labelsForVideo(value, raw.videoKey);
       value.lastEdit = copyEdit(raw.lastEdit);
       if (raw.videoKey != null && value.labelUndoByVideo[String(raw.videoKey)]) value.lastEdit = copyEdit(value.labelUndoByVideo[String(raw.videoKey)]);
       return value;
@@ -8829,7 +8844,7 @@
           var reviewKey = action.videoKey != null ? String(action.videoKey) : current.videoKey;
           var reviewLabels = copyRecords(action.labels);
           var reviewMap = copyLabelMap(current.manualLabelsByVideo);
-          if (reviewKey) reviewMap[reviewKey] = reviewLabels;
+          if (reviewKey) replaceProjection(reviewMap, reviewKey, reviewLabels);
           var reviewUndos = copyUndoMap(current.labelUndoByVideo);
           if (reviewKey && action.lastEdit) reviewUndos[reviewKey] = copyEdit(action.lastEdit);
           else if (reviewKey && action.lastEdit === null) delete reviewUndos[reviewKey];
@@ -8849,7 +8864,7 @@
           var undoResult = action.labels ? copyRecords(action.labels) : undoLabels(current.manualLabels, undoEdit);
           var undoMap = copyLabelMap(current.manualLabelsByVideo);
           var undoHistory = copyUndoMap(current.labelUndoByVideo);
-          if (undoKey) { undoMap[undoKey] = undoResult; delete undoHistory[undoKey]; }
+          if (undoKey) { replaceProjection(undoMap, undoKey, undoResult); delete undoHistory[undoKey]; }
           return initialExtensionState(Object.assign({}, current, { videoKey: undoKey || current.videoKey, manualLabels: undoResult, manualLabelsByVideo: undoMap, labelUndoByVideo: undoHistory, lastEdit: null }));
         }
         case "SET_STALE": return Object.assign(current, { stale: Boolean(action.value) });
@@ -12751,6 +12766,11 @@
       var key = activeVideoKey || state.videoKey || currentVideoKey();
       var parsed = provenanceApi.parseLabelPackage(String(text || ""), { videoKey: key });
       if (!parsed.ok) { setImportResult({ error: parsed.error }); return; }
+      var inScope = window.BVAnalysis.videoScope(key);
+      if (!parsed.labels.every(function (label) { return label && typeof label === "object" && inScope(label); })) {
+        setImportResult({ error: "Dataset JSON contains an invalid label or a label from another video; nothing was imported." });
+        return;
+      }
       var existing = (state.manualLabels || []).slice();
       var merged = existing.slice();
       var imported = 0;
@@ -13140,7 +13160,10 @@
         if (held && draft.dirty && editingEventId && held.draft.eventId === editingEventId) held = null;
         manualFormat = format;
         draft = held ? held.draft : newDraft();
-        if (held && held.saved && !draft.dirty) draft = newDraft(labelForEvent(draft.eventId));
+        if (held && draft.eventId && !draft.dirty) {
+          var saved = labelForEvent(draft.eventId);
+          if (saved || held.saved) draft = newDraft(saved);
+        }
         editingEventId = draft.eventId;
         if (held) openingId = held.openingId;
         delete heldDrafts[format];

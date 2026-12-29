@@ -1447,9 +1447,20 @@ test("JSON dataset export/import carries source provenance alongside labels", as
   importButton.dispatchEvent({ type: "click" });
   const input = restored.documentRef.querySelector("[data-bso-import-dataset-input]");
   assert.ok(input, "import opens a JSON file picker input");
-  input.files = [{ name: "badminton-vision-label-package.json", text: async () => JSON.stringify(exported) }];
+  const wrongVideo = { ...exported.labels[0], videoUrl: "https://www.youtube.com/watch?v=other-match" };
+  const mixed = { ...exported, labels: [wrongVideo, ...exported.labels] };
+  input.files = [{ name: "mixed.json", text: async () => JSON.stringify(mixed) }];
   input.dispatchEvent({ type: "change" });
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await Promise.resolve();
+  assert.match(textOf(restored.overlayRoot()), /another video.*nothing was imported/i);
+  const unchanged = restored.storageWrites.at(-1).bvState;
+  assert.equal(unchanged.sourceProvenanceByVideo["youtube:real-match"], undefined);
+  assert.equal(unchanged.manualLabels.length, 0);
+  fileChoice(restored.overlayRoot(), "Import", "JSON").click();
+  const validInput = restored.documentRef.querySelector("[data-bso-import-dataset-input]");
+  validInput.files = [{ name: "badminton-vision-label-package.json", text: async () => JSON.stringify(exported) }];
+  validInput.dispatchEvent({ type: "change" });
+  await Promise.resolve();
   root = restored.overlayRoot();
   assert.match(textOf(root), /Imported 1 label.*with source provenance/);
   const stored = restored.storageWrites.at(-1).bvState;
@@ -4068,6 +4079,10 @@ test("both shot exports preserve player_id replies without choosing conflicting 
     const parsed = analysis.parseShotsCsv(csv);
     assert.deepEqual(Array.from(parsed.rows, row => row.player), ["B2", "A2"]);
     assert.equal(analysis.normalizeImportedShots(parsed.rows).imported, 2);
+    for (const key of ["id", "name", "label", "side"]) {
+      const players = drives.map(({ player_id, ...row }, i) => exportRow({ ...row, player: { [key]: player_id } }, "", i).player);
+      assert.deepEqual(players, ["B2", "A2"]);
+    }
     const conflict = { ...drives[0], player: "A2" };
     assert.equal(exportRow(conflict, "", 0).player, "");
     assert.equal(analysis.manualRecordToShotRow(analysis.normalizeManualLabels([conflict])[0], "", 0).player, "");
@@ -4088,4 +4103,45 @@ test("fixture suggestion requires a shot or Cancel after marking Start", async (
   assert.match(textOf(panel().querySelector("[data-pending]")), /shot.*Cancel/);
   buttonWithText(panel(), "Cancel").click();
   assert.equal(buttonWithText(panel(), "Accept suggestion").disabled, false);
+});
+
+// Video isolation must not migrate or erase labels while opening or editing another match.
+test("legacy and conflicting rows survive local edits and undo without entering the active list", async () => {
+  const videoKey = "youtube:real-match";
+  const local = { eventId: "serve", source: "manual", shot: "Serve", startSec: 8 };
+  const foreign = { ...local, shot: "Clear", videoUrl: "https://www.youtube.com/watch?v=abc" };
+  const live = await createSession({ storedState: { videoKey, labeling: true, manualLabelsByVideo: { abc: [foreign], [videoKey]: [foreign, local] } } });
+  live.flushStorage();
+  const panel = () => live.overlayRoot().querySelector(".bv-label-panel");
+  function check(shot) {
+    const state = live.storageWrites.at(-1).bvState;
+    assert.equal(state.manualLabelsByVideo.abc[0]?.shot, "Clear");
+    assert.equal(state.manualLabelsByVideo[videoKey].length, 2);
+    assert.equal(state.manualLabelsByVideo[videoKey].find(row => row.videoUrl === foreign.videoUrl)?.shot, "Clear");
+    assert.deepEqual(Array.from(state.manualLabels, row => row.shot), [shot]);
+  }
+  check("Serve");
+  panel().querySelector('[data-bso-event-id="serve"]').click();
+  panel().querySelector('[data-bso-shot="Drive"]').click();
+  buttonWithText(panel(), "Save correction").click();
+  check("Drive");
+  buttonWithText(panel(), "Undo").click();
+  check("Serve");
+});
+
+// A clean feed selection shares its saved correction across both match formats.
+test("held automatic feed selection reloads a correction saved in the other format", async () => {
+  const live = await createSession({ storedState: { videoKey: "youtube:real-match", enabled: true } });
+  live.flushStorage();
+  live.publishRuntimeView({ analyzer: "fixture-probe-v1", phase: "result", fallbacks: [], capabilities: {}, result: { kind: "runtime-integration-probe" } });
+  live.onMessage({ type: "SET_PANELS", panels: { feed: true }, requestId: "fixture-feed" });
+  const panel = () => live.overlayRoot().querySelector(".bv-label-panel");
+  const edit = () => live.overlayRoot().querySelector('[data-bso-panel="feed"]').querySelector('[data-bso-event-id="r14-s05"]').click();
+  edit();
+  buttonWithText(panel(), "Doubles").click();
+  edit();
+  panel().querySelector('[data-bso-shot="Lift"]').click();
+  buttonWithText(panel(), "Save correction").click();
+  buttonWithText(panel(), "Singles").click();
+  assert.match(textOf(panel().querySelector("[data-pending]")), /Lift/);
 });

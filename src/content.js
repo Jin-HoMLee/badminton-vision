@@ -3357,6 +3357,11 @@
     var key = activeVideoKey || state.videoKey || currentVideoKey();
     var parsed = provenanceApi.parseLabelPackage(String(text || ""), { videoKey: key });
     if (!parsed.ok) { setImportResult({ error: parsed.error }); return; }
+    var inScope = window.BVAnalysis.videoScope(key);
+    if (!parsed.labels.every(function (label) { return label && typeof label === "object" && inScope(label); })) {
+      setImportResult({ error: "Dataset JSON contains an invalid label or a label from another video; nothing was imported." });
+      return;
+    }
     var existing = (state.manualLabels || []).slice();
     var merged = existing.slice();
     var imported = 0;
@@ -3746,7 +3751,10 @@
       if (held && draft.dirty && editingEventId && held.draft.eventId === editingEventId) held = null;
       manualFormat = format;
       draft = held ? held.draft : newDraft();
-      if (held && held.saved && !draft.dirty) draft = newDraft(labelForEvent(draft.eventId));
+      if (held && draft.eventId && !draft.dirty) {
+        var saved = labelForEvent(draft.eventId);
+        if (saved || held.saved) draft = newDraft(saved);
+      }
       editingEventId = draft.eventId;
       if (held) openingId = held.openingId;
       delete heldDrafts[format];

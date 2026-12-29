@@ -527,12 +527,23 @@
     return merged;
   }
 
+  function labelScope(videoKey) {
+    return videoKey !== UNSCOPED_LABEL_KEY && root.BVAnalysis ? root.BVAnalysis.videoScope(videoKey) : function () { return true; };
+  }
+
+  // Rows with conflicting video metadata remain in storage but never compete
+  // for an active event ID, even when replacing the projection on edit or undo.
+  function replaceProjection(map, key, labels) {
+    var inScope = labelScope(key);
+    map[key] = labels.concat((map[key] || []).filter(function (row) { return !inScope(row); }));
+  }
+
   function mergeRecords(base, additions, videoKey, options) {
     var result = [];
     var positions = Object.create(null);
-    var inScope = videoKey !== UNSCOPED_LABEL_KEY && root.BVAnalysis && root.BVAnalysis.videoScope(videoKey);
+    var inScope = labelScope(videoKey);
     function merge(record, index) {
-      if (record && inScope && !inScope(record)) return;
+      if (record && !inScope(record)) { result.push(clone(record)); return; }
       var value = normalizeLabel(record, index, videoKey, options);
       var id = String(value.eventId);
       if (positions[id] == null) {
@@ -620,7 +631,7 @@
   function labelsForVideo(stateOrMap, videoKey) {
     var map = stateOrMap && stateOrMap.manualLabelsByVideo ? stateOrMap.manualLabelsByVideo : stateOrMap;
     if (!map || videoKey == null || !Array.isArray(map[String(videoKey)])) return [];
-    return copyRecords(map[String(videoKey)]);
+    return copyRecords(map[String(videoKey)].filter(labelScope(String(videoKey))));
   }
 
   function stateForVideo(input, videoKey, options) {
@@ -721,7 +732,7 @@
       value.manualLabelsByVideo[UNSCOPED_LABEL_KEY] = mergeRecords(value.manualLabelsByVideo[UNSCOPED_LABEL_KEY], legacy, UNSCOPED_LABEL_KEY, labelOptions);
     }
     value.manualLabels = legacy.map(function (record, index) { return normalizeLabel(record, index, raw.videoKey || UNSCOPED_LABEL_KEY, labelOptions); });
-    if (raw.videoKey != null && value.manualLabelsByVideo[String(raw.videoKey)]) value.manualLabels = copyRecords(value.manualLabelsByVideo[String(raw.videoKey)]);
+    if (raw.videoKey != null && value.manualLabelsByVideo[String(raw.videoKey)]) value.manualLabels = labelsForVideo(value, raw.videoKey);
     value.lastEdit = copyEdit(raw.lastEdit);
     if (raw.videoKey != null && value.labelUndoByVideo[String(raw.videoKey)]) value.lastEdit = copyEdit(value.labelUndoByVideo[String(raw.videoKey)]);
     return value;
@@ -939,7 +950,7 @@
         var reviewKey = action.videoKey != null ? String(action.videoKey) : current.videoKey;
         var reviewLabels = copyRecords(action.labels);
         var reviewMap = copyLabelMap(current.manualLabelsByVideo);
-        if (reviewKey) reviewMap[reviewKey] = reviewLabels;
+        if (reviewKey) replaceProjection(reviewMap, reviewKey, reviewLabels);
         var reviewUndos = copyUndoMap(current.labelUndoByVideo);
         if (reviewKey && action.lastEdit) reviewUndos[reviewKey] = copyEdit(action.lastEdit);
         else if (reviewKey && action.lastEdit === null) delete reviewUndos[reviewKey];
@@ -959,7 +970,7 @@
         var undoResult = action.labels ? copyRecords(action.labels) : undoLabels(current.manualLabels, undoEdit);
         var undoMap = copyLabelMap(current.manualLabelsByVideo);
         var undoHistory = copyUndoMap(current.labelUndoByVideo);
-        if (undoKey) { undoMap[undoKey] = undoResult; delete undoHistory[undoKey]; }
+        if (undoKey) { replaceProjection(undoMap, undoKey, undoResult); delete undoHistory[undoKey]; }
         return initialExtensionState(Object.assign({}, current, { videoKey: undoKey || current.videoKey, manualLabels: undoResult, manualLabelsByVideo: undoMap, labelUndoByVideo: undoHistory, lastEdit: null }));
       }
       case "SET_STALE": return Object.assign(current, { stale: Boolean(action.value) });
