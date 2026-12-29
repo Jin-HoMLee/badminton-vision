@@ -852,7 +852,7 @@ button:focus-visible, [tabindex]:focus-visible { outline: none; box-shadow: var(
 .bv-match-timeline .bv-rally-edge { width: 12px; }
 .bv-match-timeline .bv-rally-edge.start::after { left: 8px; }
 .bv-match-timeline .bv-rally-edge.end::after { right: 8px; }
-.bv-shot-mark { cursor: pointer; display: flex; padding: 0; align-items: center; position: absolute; z-index: 3; height: 28px; background: transparent; border: none; }
+.bv-shot-mark { cursor: pointer; display: flex; padding: 0; align-items: center; position: absolute; z-index: 5; height: 28px; background: transparent; border: none; }
 .bv-shot-mark span { position: relative; background: #999; color: black; font: var(--type-ui-sm); line-height: 28px; box-shadow: inset 0 0 0 1px #ccc; }
 .bv-shot-mark[data-side="A"] span { background: white; }
 .bv-shot-mark[data-side="B"] span { background: black; color: white; box-shadow: inset 0 0 0 1px white; }

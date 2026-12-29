@@ -1,3 +1,4 @@
+import { matchWorker } from "./match-worker.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -611,29 +612,28 @@ test("summary checks only the chosen rally and rejects a stale edit from another
   const id = doc.intervals[1].id;
   state.settings.rallyLabelerEnabled = false;
   const page = summary(state);
-  const listeners = [];
-  const worker = vm.createContext({
-    chrome: {
-      runtime: { onConnect: { addListener() {} }, onMessage: { addListener(listener) { listeners.push(listener); } } },
-      storage: { local: { get: async () => structuredClone(page.storage), set: async value => Object.assign(page.storage, structuredClone(value)) } }
-    },
-    importScripts() { vm.runInContext(read("src/extension/common/protocol.js"), worker); }
-  });
-  vm.runInContext(read("src/extension/background/service-worker.js"), worker);
-  function send(message) {
-    return new Promise((resolve, reject) => {
-      if (!listeners.some(listener => listener(message, {}, resolve))) reject(Error("Message not handled"));
-    });
-  }
+  const worker = matchWorker(page.storage);
+  const { send } = worker;
   let response;
   page.chrome.runtime = { sendMessage(message, callback) { response = send(message).then(callback); } };
   assert.equal(page.button("Confirm first 3 shots"), undefined, "the first rally has only two contacts");
   page.button("Next unchecked").click();
+  worker.failNext();
+  page.button("Confirm first 3 shots").click();
+  await response;
+  page.respond();
+  assert.match(page.app.text, /Opening check not saved/);
   page.button("Confirm first 3 shots").click();
   await response;
   page.respond();
   assert.match(page.app.text, /1 of 1 openings confirmed/);
   assert.deepEqual(Object.keys(page.storage.bvState.openingsByVideo[key]), [id]);
+  const signature = page.storage.bvState.openingsByVideo[key][id];
+  const queued = { type: "CHECK_OPENING", key, rally: id, previous: signature, signature: "", version: "" };
+  const other = saved(doubles);
+  assert.equal(await send({ type: "STORE_MATCH", state: other }), true);
+  assert.equal(await send(queued), false, "another video took over before the confirmation was written");
+  assert.equal(await send({ type: "STORE_MATCH", state }), true);
   const stale = { type: "STORE_MATCH", key, state, checks: {}, previous: "", version: "second-editor" };
   assert.equal(await send(stale), false, "a save based on unchecked labels cannot erase the check");
   page.button("Undo confirmation").click();
@@ -647,4 +647,37 @@ test("summary checks only the chosen rally and rejects a stale edit from another
   page.respond();
   assert.match(page.app.text, /Opening check not saved/);
   assert.equal(page.storage.bvState.openingsByVideo[key]?.[id], undefined);
+});
+
+// A pending review gates comparison and export, not checking an independent rally.
+test("an eligible opening can be checked while another rally is pending", async () => {
+  const { state, doc } = comparison();
+  doc.intervals[0].action = "unresolved";
+  const page = summary(state);
+  const { send } = matchWorker(page.storage);
+  let response;
+  page.chrome.runtime = { sendMessage(message, callback) { response = send(message).then(callback); } };
+  assert.match(page.app.text, /Provisional totals/);
+  page.button("Confirm first 3 shots").click();
+  await response;
+  page.respond();
+  assert.ok(page.button("Undo confirmation"));
+  assert.doesNotMatch(page.app.text, /Patterns in the first 3 shots/);
+  assert.equal(page.button().disabled, true);
+});
+
+// A popup opening a second video must preserve pre-map labels and undo on the first.
+test("unversioned writes migrate the prior video without projecting foreign labels", async () => {
+  const { state, labels } = comparison();
+  const key = state.videoKey;
+  const other = saved(doubles);
+  const storage = { bvState: { videoKey: key, manualLabels: labels, lastEdit: { eventId: labels[0].eventId } } };
+  const { send } = matchWorker(storage);
+  await send({ type: "STORE_MATCH", state: other });
+  assert.deepEqual(storage.bvState.manualLabels, []);
+  assert.equal(storage.bvState.labelUndoByVideo[key].eventId, labels[0].eventId);
+  storage.bvState.manualLabelsByVideo[key].push({ ...labels[0], eventId: "foreign", videoKey: other.videoKey });
+  await send({ type: "STORE_MATCH", state: { videoKey: key } });
+  assert.deepEqual(storage.bvState.manualLabels.map(row => row.eventId), labels.map(row => row.eventId));
+  assert.equal(storage.bvState.lastEdit.eventId, labels[0].eventId);
 });

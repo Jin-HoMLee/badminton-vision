@@ -1,7 +1,7 @@
 /* global chrome, BSOProtocol */
 'use strict';
 
-importScripts('../common/protocol.js');
+importScripts('../common/protocol.js', '../state.js', '../rally-labeler.js', '../analysis.js', '../fixtures.js');
 
 const OFFSCREEN_URL = 'offscreen/offscreen.html';
 const sessions = new Map();
@@ -405,6 +405,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 const matchFields = ['manualLabelsByVideo', 'labelUndoByVideo', 'sourceProvenanceByVideo',
   'rallyReviewsByVideo', 'rallyEstimateReceiptsByVideo', 'matchFormatsByVideo', 'openingsByVideo'];
 let writes = Promise.resolve();
+function currentOpening(raw, key, id) {
+  const matches = item => (!item.videoKey || item.videoKey === key) && (!item.videoUrl || BVState.videoKeyForUrl(item.videoUrl) === key);
+  if (!(raw.videoKey || raw.videoUrl) || !matches(raw)) return null;
+  const doc = BVRallyLabeler.normalizeDocument(BVState.rallyReviewForVideo(raw, key));
+  if (!doc.source.videoKey || !matches(doc.source)) return null;
+  const rows = BVRallyLabeler.shotRows(doc, true);
+  const records = BVAnalysis.normalizeManualLabels(raw, { videoKey: key, manualScope: BVAnalysis.videoScope(key), fixtureRows: BVFixtures.strokes });
+  const group = BVAnalysis.groupLabels(rows, records).groups.find(item => item.id === id);
+  return group && BVAnalysis.opening(group, key).signature;
+}
 async function writeMatch(message) {
   const { bvState: latest = {} } = await chrome.storage.local.get('bvState');
   const key = message.key;
@@ -412,6 +422,8 @@ async function writeMatch(message) {
   const checks = latest.openingsByVideo?.[key] || {};
   if (message.type === 'CHECK_OPENING') {
     if (!key || message.version !== (versions[key] || '') || (checks[message.rally] || '') !== message.previous) return false;
+    const signature = currentOpening(latest, key, message.rally);
+    if (!signature || signature !== (message.signature || message.previous)) return false;
     const next = { ...checks };
     if (message.signature) next[message.rally] = message.signature;
     else delete next[message.rally];
@@ -419,20 +431,29 @@ async function writeMatch(message) {
     await chrome.storage.local.set({ bvState: latest });
     return true;
   }
+  // A popup can change the active video before any editor has saved the
+  // legacy projection into its original video's bucket.
+  const migrated = BVState.stateForVideo(latest, latest.videoKey || message.state.videoKey);
   const next = { ...message.state, matchVersions: { ...versions } };
   const edit = key && message.version;
   if (edit && (message.previous !== (versions[key] || '') ||
       JSON.stringify(message.checks) !== JSON.stringify(checks))) return false;
   for (const field of matchFields) {
-    next[field] = { ...latest[field] };
+    next[field] = { ...latest[field], ...migrated[field] };
+    if (field === 'manualLabelsByVideo' && latest.manualLabelsByVideo) {
+      for (const [video, rows] of Object.entries(latest.manualLabelsByVideo)) {
+        if (Array.isArray(rows) && (video !== latest.videoKey || !latest.manualLabels?.length ||
+            JSON.stringify(latest.manualLabels) === JSON.stringify(BVState.labelsForVideo(latest, video)))) next[field][video] = rows;
+      }
+    }
     if (edit) {
       if (message.state[field]?.[key] != null) next[field][key] = message.state[field][key];
       else delete next[field][key];
     }
   }
   if (edit) next.matchVersions[key] = message.version;
-  if (next.videoKey && next.manualLabelsByVideo[next.videoKey]) {
-    next.manualLabels = next.manualLabelsByVideo[next.videoKey];
+  if (next.videoKey) {
+    next.manualLabels = BVState.labelsForVideo(next, next.videoKey);
     next.lastEdit = next.labelUndoByVideo[next.videoKey] || null;
   }
   await chrome.storage.local.set({ bvState: next });

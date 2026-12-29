@@ -94,6 +94,7 @@
     var status = api.completion(doc);
     model.range = doc.source.reviewWindow;
     model.complete = status.complete;
+    model.checkable = api.shotRows(doc, true, status);
     model.pending = status.unresolved.length;
     var blockers = [];
     if (status.overlaps.length) blockers.push("Resolve overlapping rallies.");
@@ -327,11 +328,15 @@
         ui.stat("Average", seconds(model.totals.mean), "s"), ui.stat("Longest", seconds(model.totals.longest), "s")
       ]));
     }
+    var breakdown;
+    if (model.checkable && model.checkable.length) {
+      breakdown = window.BVAnalysis.groupLabels(model.checkable, records);
+      details.push(openingCheck(breakdown.groups));
+    }
     if (model.rows.length) {
       var actions = { approve: "Approved", correction: "Corrected", addition: "Added" };
       var labels = ["Rally", "Start", "End", "Duration", "Review"];
-      var breakdown = window.BVAnalysis.groupLabels(model.rows, records);
-      details.push(openingCheck(breakdown.groups), patterns(breakdown.groups));
+      details.push(patterns(breakdown.groups));
       if (records.length) labels.push("Manual labels");
       var body = [];
       model.rows.forEach(function (row, i) {
@@ -542,7 +547,7 @@
     var after = [overview, mixes, topRallies, landingMap];
     // A confirmation can change without altering a single label or rally.
     var snapshot = review && JSON.stringify([review, manualSummary.records, (storedState.matchVersions || {})[openingKey],
-      review.rows.length && (storedState.openingsByVideo || {})[openingKey]]);
+      (storedState.openingsByVideo || {})[openingKey]]);
     if (snapshot && snapshot === reviewSnapshot) {
       // A detached button loses an in-progress pointer or Space press, even
       // if the replacement regains focus before release.

@@ -279,7 +279,7 @@ output.
 
 ## Match summary and Rallies CSV
 
-Open Match summary from the video. For a saved review, **Reviewed rallies** follows Manual labels even with Developer tools off. After completion, check **First 3 shots** below the totals.
+Open Match summary from the video. For a saved review, **Reviewed rallies** follows Manual labels even with Developer tools off. Check **First 3 shots** for each reviewed rally even while others are pending. Comparisons and Reviewed CSV wait for completion.
 The editor range can span the whole video; only retained, saved decisions
 count. Zero retained intervals does not mean there was no play. While review
 is unfinished, provisional totals count only resolved, fully evidenced active

@@ -103,8 +103,8 @@ function createServiceWorkerHarness({ withOffscreen = true, createDocument = nul
     chrome: swChrome,
     importScripts(...scripts) {
       for (const script of scripts) {
-        assert.equal(script, '../common/protocol.js');
-        vm.runInContext(protocolSource, context, { filename: script });
+        const source = script === '../common/protocol.js' ? protocolSource : fs.readFileSync(path.join(__dirname, '../src/background', script), 'utf8');
+        vm.runInContext(source, context, { filename: script });
       }
     }
   });

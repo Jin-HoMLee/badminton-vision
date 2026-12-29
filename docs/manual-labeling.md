@@ -11,7 +11,7 @@
 
    Clear contacts run to the next hit or to the rally end. The numbers restart in each rally. Ties are not ordered by guesswork. Timing changes preview the affected shots before saving. Neither a derived end nor a rally correction rewrites a shot in the exported files. Fold the timeline to label shots alone. The optional developer panel uses the same saved review, not a second copy.
 
-   Open **Match summary → First 3 shots** after completing the review. The return must come from the receiving side and the third shot from the server or their partner. **Next unchecked** finds another eligible opening. **Edit labels** returns to the selected rally without seeking.
+   Open **Match summary → First 3 shots** once that rally is reviewed, even if another is pending. The return must come from the receiving side and the third shot from the server or their partner. **Next unchecked** finds another eligible opening. **Edit labels** returns to the selected rally without seeking.
 5. Choose **Confirm first 3 shots** only if you marked every contact from the serve through the third shot. A fifth-shot smash can look like the third shot if you skipped two contacts. Mark missing shots in All shots first. **Undo confirmation** keeps the labels. Changing the opening, its serve details or rally bounds requires a fresh check, even after undo. A later shot does not. Confirmations stay local to the video and never travel in an export.
 
 ## Compare returns
