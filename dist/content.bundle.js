@@ -9720,7 +9720,7 @@
           if (!failure.latest && !chrome.runtime.lastError) chrome.storage.local.get(["bvState"], function (result) {
             if (result?.bvState && failedMatches.get(key) === failure) receiveMatch(key, result.bvState);
           });
-          if (key === activeVideoKey) { rallyNotice = importResult = null; render(); }
+          if (key === activeVideoKey) { if (!extensionContextInvalidated) rallyNotice = null; importResult = null; render(); }
         }
         if (onSaved) onSaved(ok);
         if (ok && job.external) {
@@ -11745,7 +11745,7 @@
         rallyDocument = normalized;
         state = window.BVState.reduceExtensionState(state, { type: "SET_RALLY_REVIEW", videoKey: activeVideoKey || currentVideoKey(), document: normalized, estimateReceipt: options.estimateReceipt });
         var savedKey = activeVideoKey;
-        rallyNotice = null;
+        if (!extensionContextInvalidated) rallyNotice = null;
         var persisted = persist(function (ok) {
           if (!ok || !options.notice || savedKey !== activeVideoKey || extensionContextInvalidated) return;
           rallyNotice = { ok: true, message: options.notice };
