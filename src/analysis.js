@@ -439,7 +439,7 @@
         (typeof value === "string" && !/^\d+(?::\d+){0,2}(?:\.\d+)?$/.test(value.trim())));
     }
     var player = firstValue(record, ["player", "playerId", "player_id", "playerIdentity", "player_identity", "hitter", "side"]);
-    player = playerText(player);
+    player = exportPlayer(record, player) || null;
     var dimensions = {};
     MANUAL_DIMENSIONS.forEach(function (dimension) {
       var value = valueFromDimension(record, dimension);

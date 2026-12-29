@@ -4145,3 +4145,40 @@ test("held automatic feed selection reloads a correction saved in the other form
   buttonWithText(panel(), "Singles").click();
   assert.match(textOf(panel().querySelector("[data-pending]")), /Lift/);
 });
+
+// A saved shot must show the same hitter as its opening check without changing its aliases on read.
+test("hitter display agrees across the editor and both feeds until an explicit correction", async () => {
+  const videoKey = "youtube:real-match";
+  const labels = [
+    { eventId: "return", source: "manual", shot: "Lift", player: "B2", player_id: "A2", startSec: 10.6 },
+    { eventId: "reply", source: "manual", shot: "Drive", player: { id: "B2" }, startSec: 10.95 }
+  ];
+  const live = await createSession({ storedState: { videoKey, enabled: true, labeling: true, manualLabels: labels } });
+  live.flushStorage();
+  const panel = () => live.overlayRoot().querySelector(".bv-label-panel");
+  live.publishRuntimeView({ phase: "result", analyzer: "test", fallbacks: [], capabilities: {}, result: {
+    strokeEvents: [{ eventId: "reply", player_id: "A1", shot: "Drive", hit_media_time: 10.95, source: "auto" }]
+  } });
+  live.onMessage({ type: "SET_PANELS", panels: { feed: true }, requestId: "saved-hitters" });
+  const row = (parent, id) => parent.querySelector(`[data-bso-event-id="${id}"]`);
+  const selected = () => panel().querySelectorAll("[data-bso-player-id]").filter(node => node.getAttribute("aria-checked") === "true").map(node => node.getAttribute("data-bso-player-id"));
+  for (const parent of [panel(), live.overlayRoot().querySelector('[data-bso-panel="feed"]')]) {
+    assert.match(textOf(row(parent, "return")), /Unknown/);
+    assert.match(textOf(row(parent, "reply")), /B2/);
+  }
+  row(panel(), "reply").click();
+  assert.match(textOf(panel().querySelector("[data-pending]")), /Drive · B2/);
+  assert.ok(buttonWithText(panel(), "Clear B2"));
+  buttonWithText(panel(), "Doubles").click();
+  row(panel(), "reply").click();
+  assert.deepEqual(selected(), ["B2"]);
+  row(panel(), "return").click();
+  assert.match(textOf(panel().querySelector("[data-pending]")), /Lift · Unknown/);
+  assert.deepEqual(selected(), []);
+  const saved = () => live.storageWrites.at(-1).bvState.manualLabels.find(label => label.eventId === "return");
+  assert.deepEqual([saved().player, saved().player_id], ["B2", "A2"]);
+  panel().querySelector('[data-bso-player-id="B2"]').click();
+  buttonWithText(panel(), "Save correction").click();
+  assert.deepEqual([saved().player, saved().player_id], ["B2", "B2"]);
+  assert.match(textOf(row(panel(), "return")), /B2/);
+});

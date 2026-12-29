@@ -82,7 +82,7 @@
       shot: record && (record.shot || record.label) || null,
       start: start == null ? "" : formatMediaTime(start),
       end: end == null ? "" : formatMediaTime(end),
-      playerId: record && (record.playerId != null ? record.playerId : record.player || record.player_id) || null,
+      playerId: record && (window.BVAnalysis.hitter(record) || window.BVAnalysis.exportPlayer(record)) || null,
       serveType: record && record.shot === "Serve" ? record.serveType : null,
       servePlacement: record && record.shot === "Serve" ? record.servePlacement : null,
       axes: {}
@@ -455,7 +455,7 @@
       return Object.assign({}, stroke, {
         eventId: stroke.eventId || "auto-" + (stroke.hit_media_time == null ? index : stroke.hit_media_time),
         sequence: stroke.sequence == null ? index + 1 : stroke.sequence,
-        player: stroke.player || stroke.player_id || "?",
+        player: stroke.player || stroke.playerId || stroke.player_id,
         shot: stroke.shot || stroke.shot_family || "unclassified",
         time: stroke.time || formatMediaTime(Number(stroke.hit_media_time) || mediaTime),
         status: stroke.status || "unclassified",
@@ -521,8 +521,10 @@
     var merged = window.BVReview ? window.BVReview.mergeStrokes(evidenceStrokes(), state.manualLabels) : evidenceStrokes();
     return merged.map(function (stroke) {
       var isFixture = data.strokes.some(function (fixture) { return String(fixture.eventId) === String(stroke.eventId); });
-      var hasSavedReview = labelForEvent(stroke.eventId);
-      return isFixture && !hasSavedReview ? Object.assign({}, stroke, { fixtureRow: true }) : stroke;
+      var saved = labelForEvent(stroke.eventId);
+      // Do not mix an automatic row’s hitter aliases with its saved correction.
+      if (saved) return Object.assign({}, stroke, { player: saved.player, playerId: saved.playerId, player_id: saved.player_id });
+      return isFixture ? Object.assign({}, stroke, { fixtureRow: true }) : stroke;
     });
   }
   function restoreReviewState() {
@@ -531,7 +533,7 @@
     if (suggestion && strokes.some(function (stroke) { return String(stroke.eventId) === String(suggestion.eventId); })) suggestion = null;
   }
   function runtimeStrokeKey(stroke) {
-    return [stroke && stroke.eventId, stroke && stroke.sequence, stroke && stroke.shot, stroke && stroke.time, stroke && stroke.status, stroke && stroke.source, stroke && stroke.player, stroke && stroke.playerId, stroke && stroke.confidence, stroke && stroke.fixtureRow].map(function (value) { return JSON.stringify(value); }).join("\u001f");
+    return [stroke && stroke.eventId, stroke && stroke.sequence, stroke && stroke.shot, stroke && stroke.time, stroke && stroke.status, stroke && stroke.source, stroke && stroke.player, stroke && stroke.playerId, stroke && stroke.player_id, stroke && stroke.confidence, stroke && stroke.fixtureRow].map(function (value) { return JSON.stringify(value); }).join("\u001f");
   }
   function runtimeStrokesKey(items) {
     return (Array.isArray(items) ? items : []).map(runtimeStrokeKey).join("\u001e");
