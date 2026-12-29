@@ -385,7 +385,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'OPEN_SUMMARY') {
     const origin = sender?.tab?.url;
     const summary = chrome.runtime.getURL('summary.html');
-    const url = origin ? `${summary}?from=${encodeURIComponent(origin)}` : summary;
+    const url = origin ? `${summary}?from=${encodeURIComponent(origin)}&tab=${sender.tab.id}&rally=${encodeURIComponent(message.rally || '')}` : summary;
     void chrome.tabs.create({ url });
     return false;
   }
@@ -398,4 +398,48 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   return false;
+});
+
+// Chrome storage has no compare-and-set. All writers of bvState share this queue;
+// a popup snapshot never owns the editor's per-video data.
+const matchFields = ['manualLabelsByVideo', 'labelUndoByVideo', 'sourceProvenanceByVideo',
+  'rallyReviewsByVideo', 'rallyEstimateReceiptsByVideo', 'matchFormatsByVideo', 'openingsByVideo'];
+let writes = Promise.resolve();
+async function writeMatch(message) {
+  const { bvState: latest = {} } = await chrome.storage.local.get('bvState');
+  const key = message.key;
+  const versions = latest.matchVersions || {};
+  const checks = latest.openingsByVideo?.[key] || {};
+  if (message.type === 'CHECK_OPENING') {
+    if (!key || message.version !== (versions[key] || '') || (checks[message.rally] || '') !== message.previous) return false;
+    const next = { ...checks };
+    if (message.signature) next[message.rally] = message.signature;
+    else delete next[message.rally];
+    latest.openingsByVideo = { ...latest.openingsByVideo, [key]: next };
+    await chrome.storage.local.set({ bvState: latest });
+    return true;
+  }
+  const next = { ...message.state, matchVersions: { ...versions } };
+  const edit = key && message.version;
+  if (edit && (message.previous !== (versions[key] || '') ||
+      JSON.stringify(message.checks) !== JSON.stringify(checks))) return false;
+  for (const field of matchFields) {
+    next[field] = { ...latest[field] };
+    if (edit) {
+      if (message.state[field]?.[key] != null) next[field][key] = message.state[field][key];
+      else delete next[field][key];
+    }
+  }
+  if (edit) next.matchVersions[key] = message.version;
+  if (next.videoKey && next.manualLabelsByVideo[next.videoKey]) {
+    next.manualLabels = next.manualLabelsByVideo[next.videoKey];
+    next.lastEdit = next.labelUndoByVideo[next.videoKey] || null;
+  }
+  await chrome.storage.local.set({ bvState: next });
+  return true;
+}
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (!['STORE_MATCH', 'CHECK_OPENING'].includes(message?.type)) return false;
+  writes = writes.then(() => writeMatch(message)).then(reply, () => reply(false));
+  return true;
 });

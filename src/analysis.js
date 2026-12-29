@@ -912,6 +912,16 @@
       else if (end != null && end > group.end) reason = "Ends after " + group.id;
       (reason ? apart : group.items).push({ record: record, reason: reason });
     });
+    // Derived spans are presentation only. Signatures and exports use the raw record.
+    groups.forEach(function (group) {
+      group.items.forEach(function (item, i, items) {
+        var next = items[i + 1], previous = items[i - 1];
+        var contact = start(item.record);
+        if ((previous && start(previous.record) === contact) || (next && start(next.record) === contact)) return;
+        item.link = next ? "Next shot" : "Rally end";
+        item.until = (next ? start(next.record) : group.end) / 1000;
+      });
+    });
     return { groups: groups, apart: apart };
   }
 

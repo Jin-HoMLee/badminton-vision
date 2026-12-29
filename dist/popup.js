@@ -92,7 +92,7 @@
   function chromeAvailable() { return typeof chrome !== "undefined"; }
   function persist() {
     if (!chromeAvailable() || !chrome.storage || !chrome.storage.local) return;
-    var write = chrome.storage.local.set({ bvState: state });
+    var write = chrome.runtime.id ? chrome.runtime.sendMessage({ type: "STORE_MATCH", state: state }) : chrome.storage.local.set({ bvState: state });
     if (write && typeof write.catch === "function") write.catch(function () {});
   }
   function contentScriptFiles() {

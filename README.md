@@ -324,7 +324,7 @@ both detectors on your own footage is in
 `currentTime`, frame metadata, dimensions, and playback state; it does not
 assign playback properties, call player controls, or style the video.
 
-A developer-only rally-boundary review widget is available from **Settings →
+**Label it myself** opens the Match editor with a folding Rally timeline above Shot labels. Check **First 3 shots** separately in Match summary. A second panel for the same rally-boundary review is available from **Settings →
 Developer tools** and is off by default. It reuses that playback/anchoring
 boundary and video-local state for a synchronized, zoomable/scrollable interval
 timeline with pointer, keyboard, and exact numeric edge editing, durable

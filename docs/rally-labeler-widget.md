@@ -2,9 +2,9 @@
 
 ## Scope and enablement
 
-The rally-boundary editor is a developer-only overlay for adjudicating proposed
-rally intervals beside the real YouTube player. It is disabled by default and
-does not run inference.
+Players open **Label it myself → Match editor → Rally timeline**. The separate developer panel is off by default. Both panels share the review, selection, and history without starting inference. The Match editor previews edge changes until a review decision or **Cancel timing**. With the player timeline closed, the developer panel retains its direct edge edits. Shot saves are independent. The service worker serializes match writes and compares the video's version and local confirmations before replacing its data. A stale tab must not overwrite newer edits.
+
+To open the separate panel:
 
 On a YouTube watch page:
 
@@ -20,8 +20,7 @@ video-local. Review documents are stored in
 `bvState.rallyReviewsByVideo[videoKey]`, using the same
 `BVState.videoKeyForUrl` identity as manual labels.
 
-This remains behind the developer setting. It is not automatic rally inference
-or a general product rollout.
+The switch controls only the separate panel. Neither opening the player timeline nor viewing the summary turns it on.
 
 ### Add latest estimate
 
@@ -280,8 +279,7 @@ output.
 
 ## Match summary and Rallies CSV
 
-Open Match summary from the video. With **Rally boundary review** on under
-**Settings → Developer tools**, **Reviewed rallies** follows Manual labels.
+Open Match summary from the video. For a saved review, **Reviewed rallies** follows Manual labels even with Developer tools off. After completion, check **First 3 shots** below the totals.
 The editor range can span the whole video; only retained, saved decisions
 count. Zero retained intervals does not mean there was no play. While review
 is unfinished, provisional totals count only resolved, fully evidenced active
@@ -296,14 +294,12 @@ statistics and the manual rows in Shots CSV use only the opening video's saved
 labels. Corrections replace the same event, never an event from another video.
 
 A label starts inside a retained rally from its corrected start up to but not
-including its end, to the millisecond. A missing end is a point. The final shot
-ends with the rally, but the latest saved label can end earlier if labeling
-is incomplete. A label ending later is inconsistent and appears only under
+including its end, to the millisecond. For unambiguous contacts, the display links each shot to the next hit or the rally end. The saved end remains in the raw export and opening identity. A label ending later is inconsistent and appears only under
 Not grouped, as do missing or invalid times and starts outside retained ranges.
 The summary neither adjusts times nor fills in missing shots.
 
 **Rallies CSV** shows the selected source and downloadable row count. Reviewed
-is the default with review on. The review must pass the same completion check
+is the default with a review. The review must pass the same completion check
 as verified JSON and retain at least one rally. The list and CSV use corrected
 times in chronological order, including additions but not removals. Each
 `badminton-vision-rallies.csv` row fills only `rally_id`, `start_sec` and
@@ -316,7 +312,7 @@ importing it again. The extension does not rewrite IDs.
 
 Choose Ranked explicitly when rankings exist. It keeps all ranked rows, not
 just the five displayed highlights, and still needs ten completed inputs.
-Ranked (demo) identifies the fixture. With review off (the default), only Ranked
+Ranked (demo) identifies the fixture. Without a review or the developer panel, only Ranked
 is available. Neither source downloads just headers. After changing video,
 open a fresh summary from that video. If data changes during a download request,
 check the refreshed source and count before clicking again. Shots CSV and the

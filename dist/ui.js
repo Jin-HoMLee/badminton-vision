@@ -5,6 +5,8 @@
  */
 (function (root) {
   var iconPaths = {
+    racket: [["ellipse", { cx: 15, cy: 9, rx: 6, ry: 8, transform: "rotate(40 15 9)" }], ["path", { d: "M10 15L3 22M4 19L6 21M11 6L18 13M11 12L18 5" }]],
+    plus: [["path", { d: "M12 4V20M4 12H20" }]],
     activity: [["path", { d: "M22 12h-4l-3 9L9 3l-3 9H2" }]],
     "arrow-left": [["path", { d: "m12 19-7-7 7-7" }], ["path", { d: "M19 12H5" }]],
     "arrow-right": [["path", { d: "m12 5 7 7-7 7" }], ["path", { d: "M5 12h14" }]],
@@ -80,9 +82,25 @@
     return node;
   }
 
+  var strokes = {
+    Serve: "M4 3L16 7L20 17Q21 23 15 20L5 16ZM5 4L15 15M13 18L18 13",
+    Clear: "M2 14Q13 -6 22 13M17 11L22 13V8", Drop: "M2 5Q15 4 16 20L12 16M16 20L19 15",
+    Smash: "M2 3L22 21H15M22 21V14M2 9L10 16", "Half Smash": "M2 5L21 18H15M21 18V12",
+    Lift: "M2 21Q10 1 22 5L17 2M22 5L17 9", "Net Shot": "M3 16Q12 1 18 18L13 16M18 18L20 13",
+    "Net Kill": "M4 4L15 21L9 18M15 21L17 14", Push: "M3 9L19 14L14 10M19 14L13 17",
+    Drive: "M2 12H22L17 7M22 12L17 17", Block: "M3 12H13L8 7M13 12L8 17M18 4V20",
+    Short: "M2 17Q10 7 15 16L11 15", Flick: "M2 18L21 6L16 5M21 6L20 11", High: "M2 21Q14 -9 22 11L18 9",
+    Singles: "M8 7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0M4 21q0 -8 8 -8t8 8",
+    Doubles: "M3 7a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M15 7a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M1 20q0 -7 5 -7t5 7M13 20q0 -7 5 -7t5 7"
+  };
+  Object.keys(strokes).forEach(function (name) { iconPaths[name] = [["path", { d: strokes[name] }]]; });
+  ["To the T", "Middle", "Across", "Outside"].forEach(function (name, i) {
+    iconPaths[name] = [["path", { d: "M2 3H22V21H2ZM2 15H22M12 3V15" }], ["circle", { cx: [12, 17, 5, 21][i], cy: 12, r: 2, fill: "currentColor" }]];
+  });
+
   function icon(name, size) {
     var svg = svgEl("svg", { xmlns: "http://www.w3.org/2000/svg", width: size || 16, height: size || 16, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "1.75", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", "data-bso-icon": name });
-    (iconPaths[name] || iconPaths.info).forEach(function (item) { var child = svgEl(item[0], item[1]); svg.appendChild(child); });
+    (Object.hasOwn(iconPaths, name) ? iconPaths[name] : iconPaths.info).forEach(function (item) { var child = svgEl(item[0], item[1]); svg.appendChild(child); });
     return svg;
   }
 
@@ -235,7 +253,7 @@
       option = typeof option === "string" ? { value: option, label: option } : option;
       var attrs = { type: "button", role: "radio", "aria-checked": option.value === value, disabled: option.disabled, onClick: function () { if (onChange && !option.disabled) onChange(option.value); } };
       if (valueAttribute) attrs[valueAttribute] = option.value;
-      node.appendChild(el("button", attrs, [option.label]));
+      node.appendChild(el("button", attrs, [option.icon ? icon(option.icon) : null, option.label]));
     });
     return node;
   }
@@ -270,7 +288,7 @@
     var manual = ["manual", "manual-edit", "manual-correction"].includes(stroke.source);
     var sourceLabel = stroke.fixtureRow ? "fixture" : manual ? "manual" : stroke.source === "auto" ? "suggestion" : stroke.status;
     if (stroke.fixtureRow) sourceTone = "neutral";
-    var row = el("div", { className: "bv-feed-row" + (stroke.selected ? " selected" : "") + (manual && !stroke.fixtureRow ? " manual" : ""), role: onClick ? "button" : null, tabindex: onClick ? "0" : null, "data-bso-event-id": stroke.eventId, "data-bso-label-source": stroke.fixtureRow ? "fixture" : stroke.source || "unknown", onClick: onClick }, [el("span", { className: "bv-feed-seq" }, [stroke.sequence]), el("span", { className: "bv-feed-player " + (!player ? "unknown" : player[0] === "B" ? "b" : "") }), el("span", { className: "bv-feed-copy" }, [el("span", { className: "bv-feed-shot" + (unknown ? " unknown" : "") }, [unknown ? "unclassified" : stroke.shot]), el("span", { className: "bv-feed-time" }, [stroke.time || "—"]) ]), el("span", { className: "bv-feed-meta" }, [stroke.confidence !== undefined && stroke.confidence !== null ? confidence(stroke.confidence, { showValue: false }) : null, badge(sourceLabel, sourceTone)] )]);
+    var row = el("div", { className: "bv-feed-row" + (stroke.selected ? " selected" : "") + (manual && !stroke.fixtureRow ? " manual" : ""), role: onClick ? "button" : null, tabindex: onClick ? "0" : null, "data-bso-event-id": stroke.eventId, "data-bso-label-source": stroke.fixtureRow ? "fixture" : stroke.source || "unknown", onClick: onClick }, [el("span", { className: "bv-feed-seq" }, [stroke.sequence]), el("span", { className: "bv-feed-player " + (!player ? "unknown" : player[0] === "B" ? "b" : "") }), el("span", { className: "bv-feed-copy" }, [el("span", { className: "bv-feed-shot" + (unknown ? " unknown" : "") }, [manual ? icon(stroke.shot) : null, unknown ? "unclassified" : stroke.shot]), el("span", { className: "bv-feed-time" }, [stroke.time || "—"]) ]), el("span", { className: "bv-feed-meta" }, [stroke.confidence !== undefined && stroke.confidence !== null ? confidence(stroke.confidence, { showValue: false }) : null, badge(sourceLabel, sourceTone)] )]);
     if (manual) {
       var copy = row.querySelector(".bv-feed-copy");
       var details = stroke.shot === "Serve" && [stroke.serveType, stroke.servePlacement].filter(Boolean).join(" · ");
@@ -291,7 +309,7 @@
 
   function shotPicker(value, suggested, onChange) {
     var shots = ["Serve", "Clear", "Drop", "Smash", "Half Smash", "Lift", "Net Shot", "Net Kill", "Push", "Drive", "Block"];
-    return el("div", { className: "bv-shot-picker" }, shots.map(function (shot, i) { var selected = value === shot; return el("button", { className: "bv-shot" + (selected ? " selected" : suggested === shot ? " suggested" : ""), type: "button", "aria-pressed": selected, "data-bso-shot": shot, onClick: function () { onChange(shot); } }, [shot, i < 9 ? kbd(i + 1, selected) : null]); }));
+    return el("div", { className: "bv-shot-picker" }, shots.map(function (shot, i) { var selected = value === shot; return el("button", { className: "bv-shot" + (selected ? " selected" : suggested === shot ? " suggested" : ""), type: "button", "aria-pressed": selected, "data-bso-shot": shot, onClick: function () { onChange(shot); } }, [icon(shot), shot, i < 9 ? kbd(i + 1, selected) : null]); }));
   }
 
   function courtDiagram(opts) {

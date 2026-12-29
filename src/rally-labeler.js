@@ -15,7 +15,8 @@
   var ACTIONS = ["unresolved", "approve", "correction", "addition", "removal"];
   var CONTROL_STATES = ["unresolved", "confirmed", "rejected"];
   var CONTROL_KINDS = ["empty-set", "inactive"];
-  var MAX_ZOOM = 32;
+  // A full match needs enough scale to distinguish contacts under a second apart.
+  var MAX_ZOOM = 1024;
 
   function clone(value) {
     if (value == null || typeof value !== "object") return value;
