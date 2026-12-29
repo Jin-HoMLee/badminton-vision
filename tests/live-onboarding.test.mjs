@@ -4326,7 +4326,9 @@ test("first-use editor retries a rejected save and adds the first rally without 
   assert.match(textOf(panel()), /not saved/i);
   assert.match(panel().querySelector("[data-pending]").textContent, /Clear/);
   assert.equal(session.storage.bvState.manualLabels.length, 0);
-  buttonWithText(panel(), "Retry save").click();
+  const recovery = panel().querySelector(".bv-panel-footer");
+  assert.ok(recovery?.parentNode === panel(), "save recovery must stay outside the scrolling editor body");
+  buttonWithText(recovery, "Retry save").click();
   await session.drain();
   assert.equal(session.storage.bvState.manualLabels.length, 1);
   assert.equal(session.storage.bvState.manualLabels[0].shot, "Clear");
@@ -4410,7 +4412,9 @@ test("worker notifications refresh clean shots and protect a conflicting draft",
   await otherSave("Clear", "other-2");
   assert.match(panel().querySelector("[data-pending]").textContent, /Drive/);
   assert.match(textOf(panel()), /another tab/);
-  buttonWithText(panel(), "Keep a copy and refresh").click();
+  const recovery = panel().querySelector(".bv-panel-footer");
+  assert.ok(recovery?.parentNode === panel(), "save recovery must stay outside the scrolling editor body");
+  buttonWithText(recovery, "Keep a copy and refresh").click();
   const copy = JSON.parse(panel().querySelector("[data-recovery-copy]").value);
   assert.equal(copy.draft.shot, "Drive");
   assert.equal(copy.draft.eventId, "contact");

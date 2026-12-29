@@ -832,6 +832,7 @@ button:focus-visible, [tabindex]:focus-visible { outline: none; box-shadow: var(
 .bv-label-panel .bv-panel-header { gap: 6px; flex-wrap: wrap; padding: 5px 9px; }
 .bv-label-panel .bv-panel-header h2 { text-transform: none; letter-spacing: normal; font: var(--type-ui); }
 .bv-label-panel .bv-panel-body { padding: 10px; }
+.bv-save-recovery { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 24px 8px 10px; font: var(--type-body-sm); color: var(--signal-warn); }
 .bv-label-panel .bv-manual-tabs, .bv-shot-columns, .bv-match-timeline, .bv-label-panel .bv-file-bar { margin-block: 8px; }
 .bv-match-timeline, .bv-shot-columns, .bv-review-details[open] { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .bv-match-timeline .bv-rally-source { flex-wrap: wrap; overflow-wrap: anywhere; }

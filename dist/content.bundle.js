@@ -9694,7 +9694,7 @@
       });
       if (!failure) return;
       var refresh = failure.latest;
-      body.appendChild(ui.el("div", { role: "alert" }, [refresh ? "This match changed in another tab. Refresh to see the saved changes and keep a separate copy of your edits on this page." : "Changes not saved. Your edits are still on this page.",
+      body.parentNode.appendChild(ui.el("footer", { className: "bv-panel-footer bv-save-recovery", role: "alert" }, [refresh ? "This match changed in another tab. Refresh to see the saved changes and keep a separate copy of your edits on this page." : "Changes not saved. Your edits are still on this page.",
         ui.button(refresh ? "Keep a copy and refresh" : "Retry save", { size: "sm", onClick: function () {
           if (refresh) {
             keepLocalCopy(key);
