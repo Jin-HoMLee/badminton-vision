@@ -530,22 +530,18 @@
   function mergeRecords(base, additions, videoKey, options) {
     var result = [];
     var positions = Object.create(null);
-    (Array.isArray(base) ? base : []).forEach(function (record, index) {
+    var inScope = videoKey !== UNSCOPED_LABEL_KEY && root.BVAnalysis && root.BVAnalysis.videoScope(videoKey);
+    function merge(record, index) {
+      if (record && inScope && !inScope(record)) return;
       var value = normalizeLabel(record, index, videoKey, options);
       var id = String(value.eventId);
       if (positions[id] == null) {
         positions[id] = result.length;
         result.push(value);
       } else result[positions[id]] = mergeLabelValues(result[positions[id]], value);
-    });
-    (Array.isArray(additions) ? additions : []).forEach(function (record, index) {
-      var value = normalizeLabel(record, index, videoKey, options);
-      var id = String(value.eventId);
-      if (positions[id] == null) {
-        positions[id] = result.length;
-        result.push(value);
-      } else result[positions[id]] = mergeLabelValues(result[positions[id]], value);
-    });
+    }
+    if (Array.isArray(base)) base.forEach(merge);
+    if (Array.isArray(additions)) additions.forEach(merge);
     return result;
   }
 

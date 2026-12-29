@@ -3887,7 +3887,8 @@ test("doubles openings constrain replies, preserve drafts and revoke confirmatio
       action: "approve", comment: "Serve to rally end", verifier: "reviewer", verifiedAt: "2026-10-03" }))
   };
   const labels = ["Serve", "Lift", "Smash"].map((shot, i) => ({ eventId: `s${i}`, shot, player: ["A1", "B2", "A2"][i], startSec: 10 + i, source: "manual" }));
-  const live = await createSession({ storedState: { videoKey, labeling: true, settings: { rallyLabelerEnabled: true },
+  labels.push({ eventId: "fourth", shot: "Drive", player: "B2", startSec: 13, source: "manual" });
+  const live = await createSession({ storedState: { videoKey, enabled: true, labeling: true, settings: { rallyLabelerEnabled: true },
     rallyReviewsByVideo: { [videoKey]: rallyModel.normalizeDocument(review) }, manualLabelsByVideo: { [videoKey]: labels } } });
   live.flushStorage();
   const panel = () => live.overlayRoot().querySelector(".bv-label-panel");
@@ -3899,6 +3900,16 @@ test("doubles openings constrain replies, preserve drafts and revoke confirmatio
   const saved = () => state().manualLabelsByVideo[videoKey].find(label => label.eventId === "s0");
   click("Doubles");
   assert.deepEqual(players(), ["A1", "A2", "B1", "B2"]);
+  live.video.currentTime = 8;
+  pick('[data-bso-event-id="fourth"]');
+  click("First 3 shots");
+  assert.equal(buttonWithText(panel(), "Save correction"), undefined);
+  assert.equal(buttonWithText(panel(), "Delete label"), undefined);
+  assert.match(textOf(panel().querySelector("[data-player-choices]")), /inside this rally/);
+  live.onMessage({ type: "SET_PANELS", panels: { feed: true }, requestId: "later-shot" });
+  live.overlayRoot().querySelector('[data-bso-panel="feed"]').querySelector('[data-bso-event-id="fourth"]').click();
+  assert.equal(panel().querySelector('[aria-label="Check rally"]'), null);
+  assert.match(textOf(panel().querySelector("[data-pending]")), /Drive/);
   click("First 3 shots");
   pick('[data-bso-event-id="s1"]');
   assert.deepEqual(players(), ["B1", "B2"]);
@@ -3933,6 +3944,10 @@ test("doubles openings constrain replies, preserve drafts and revoke confirmatio
   click("Confirm first 3 shots");
   assert.ok(confirmation());
   const checked = confirmation();
+  const foreign = { ...saved(), videoKey: "youtube:other", shot: "Clear" };
+  live.onMessage({ type: "STATE_UPDATE", state: { ...state(), manualLabels: [foreign] } });
+  assert.equal(saved().shot, "Serve");
+  assert.equal(confirmation(), checked);
   const toggleReview = enabled => live.onMessage({ type: "STATE_UPDATE", state: { ...state(), settings: { rallyLabelerEnabled: enabled } } });
   toggleReview(false);
   assert.equal(confirmation(), checked);
@@ -4002,4 +4017,75 @@ test("public URL selection synchronizes normalized source fields without replaci
   assert.equal(field("capture-method").value, "public-url-reference");
   assert.equal(field("shareability").value, "reference-only");
   assert.equal(field("media-included").checked, false);
+});
+
+// A format switch holds an editor, not a second copy of the saved shot.
+test("held corrections follow saved changes and protect dirty targets across formats", async () => {
+  const videoKey = "youtube:real-match";
+  const drive = { eventId: "return", source: "manual", shot: "Drive", startSec: 10.6 };
+  const live = await createSession({ storedState: { videoKey, labeling: true, manualLabels: [drive] } });
+  live.flushStorage();
+  const panel = () => live.overlayRoot().querySelector(".bv-label-panel");
+  const click = label => buttonWithText(panel(), label).click();
+  const pick = selector => panel().querySelector(selector).click();
+  const edit = () => pick('[data-bso-event-id="return"]');
+  edit();
+  click("Doubles");
+  edit();
+  pick('[data-bso-shot="Lift"]');
+  click("Save correction");
+  click("Singles");
+  assert.match(textOf(panel().querySelector("[data-pending]")), /Lift/);
+  pick('[data-bso-shot="Smash"]');
+  const rights = panel().querySelector("[data-bso-source-provenance]");
+  rights.open = true;
+  click("Delete label");
+  assert.equal(rights.open, false);
+  pick("[data-bso-panel-collapse]");
+  live.emitKey("Escape");
+  assert.match(textOf(panel().querySelector("[data-pending]")), /Save or cancel/);
+  click("Doubles");
+  click("Undo");
+  assert.match(textOf(panel().querySelector("[data-pending]")), /Singles/);
+  edit();
+  assert.equal(buttonWithText(panel(), "Delete label"), undefined);
+  click("Singles");
+  click("Cancel");
+  click("Doubles");
+  edit();
+  click("Delete label");
+  click("Singles");
+  assert.equal(buttonWithText(panel(), "Save correction"), undefined);
+  assert.equal(panel().querySelector("[data-bso-label-save]").disabled, true);
+});
+
+// The approved CSV exchange must preserve quick replies and leave conflicts unknown.
+test("both shot exports preserve player_id replies without choosing conflicting aliases", async () => {
+  const { context: { BVAnalysis: analysis, BVReview: review } } = await createSession();
+  const drives = ["B2", "A2"].map((player_id, i) => ({ eventId: `drive-${i}`, shot: "Drive", source: "manual", player_id, startSec: 10.6 + i * 0.35 }));
+  for (const exportRow of [review.toShotRow, analysis.manualRecordToShotRow]) {
+    const csv = analysis.toShotsCsv(drives.map((row, i) => exportRow(row, "", i)), { includeManualMetadata: true });
+    const parsed = analysis.parseShotsCsv(csv);
+    assert.deepEqual(Array.from(parsed.rows, row => row.player), ["B2", "A2"]);
+    assert.equal(analysis.normalizeImportedShots(parsed.rows).imported, 2);
+    const conflict = { ...drives[0], player: "A2" };
+    assert.equal(exportRow(conflict, "", 0).player, "");
+    assert.equal(analysis.manualRecordToShotRow(analysis.normalizeManualLabels([conflict])[0], "", 0).player, "");
+  }
+});
+
+// A partial manual label cannot be accepted as a fixture suggestion.
+test("fixture suggestion requires a shot or Cancel after marking Start", async () => {
+  const live = await createSession({ storedState: { videoKey: "youtube:real-match", enabled: true } });
+  live.flushStorage();
+  live.publishRuntimeView({ analyzer: "fixture-probe-v1", phase: "result", fallbacks: [], capabilities: {}, result: { kind: "runtime-integration-probe" } });
+  live.onMessage({ type: "OPEN_LABELING", requestId: "fixture-edit" });
+  const panel = () => live.overlayRoot().querySelector(".bv-label-panel");
+  assert.ok(buttonWithText(panel(), "Accept suggestion"));
+  buttonWithText(panel(), "Start").click();
+  assert.equal(panel().querySelector("[data-bso-label-save]").disabled, true);
+  assert.equal(live.emitKey("Enter"), false);
+  assert.match(textOf(panel().querySelector("[data-pending]")), /shot.*Cancel/);
+  buttonWithText(panel(), "Cancel").click();
+  assert.equal(buttonWithText(panel(), "Accept suggestion").disabled, false);
 });

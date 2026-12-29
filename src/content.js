@@ -3160,23 +3160,36 @@
     return overlay;
   }
 
-  function protectDraft() {
-    if (!draft.dirty) return false;
-    var pending = root && root.querySelector("[data-pending]");
-    if (pending) {
-      pending.textContent = "Save or cancel your changes first";
-      if (pending.scrollIntoView) pending.scrollIntoView({ block: "nearest" });
-    }
+  function protectHeldTarget(id) {
+    var format = Object.keys(heldDrafts).find(function (name) {
+      var other = heldDrafts[name].draft;
+      return other.dirty && other.eventId && other.eventId === String(id);
+    });
+    if (!format) return false;
+    revealDraft("Save or cancel the edit in " + format + " first.");
     return true;
   }
-  function openLabeling(record) {
-    if (protectDraft()) {
-      if (!state.labeling) {
-        state = window.BVState.reduceExtensionState(state, { type: "OPEN_LABELING" });
-        persist(); render();
-      }
-      return;
+  function protectDraft() {
+    if (!draft.dirty) return false;
+    revealDraft(draft.shot ? "Save or cancel your changes first" : "Choose a shot or Cancel.");
+    return true;
+  }
+  function revealDraft(message) {
+    if (!state.labeling) {
+      state = window.BVState.reduceExtensionState(state, { type: "OPEN_LABELING" });
+      persist(); render();
     }
+    if (panelCollapsed("manual")) togglePanelCollapsed("manual", false);
+    var rights = root && root.querySelector("[data-bso-source-provenance]");
+    if (rights) rights.open = false;
+    var pending = root && root.querySelector("[data-pending]");
+    if (pending) {
+      pending.textContent = message;
+      if (pending.scrollIntoView) pending.scrollIntoView({ block: "nearest" });
+    }
+  }
+  function openLabeling(record) {
+    if (protectDraft() || (record && protectHeldTarget(record.eventId))) return;
     var wasSeeding = state.seeding;
     state = window.BVState.reduceExtensionState(state, { type: "OPEN_LABELING" });
     if (wasSeeding) restoreCalibrationState();
@@ -3188,7 +3201,7 @@
     render();
   }
   function commitReviewEvent(record, previousSuggestion, operation) {
-    if (!record || !record.eventId || !window.BVReview) return null;
+    if (!record || !record.eventId || !window.BVReview || protectHeldTarget(record.eventId)) return null;
     var previousStroke = strokes.find(function (stroke) { return String(stroke.eventId) === String(record.eventId); });
     var previousLabel = labelForEvent(record.eventId);
     var editNow = new Date().toISOString();
@@ -3245,7 +3258,7 @@
   function undoLastEdit() {
     if (protectDraft()) return;
     var edit = state.lastEdit;
-    if (!edit || !edit.eventId || !window.BVReview) return;
+    if (!edit || !edit.eventId || !window.BVReview || protectHeldTarget(edit.eventId)) return;
     state = window.BVState.reduceExtensionState(state, { type: "UNDO_LABEL", videoKey: activeVideoKey, edit: edit, labels: window.BVReview.undoLabelMutation(state.manualLabels, edit) });
     strokes = reviewStrokes();
     suggestion = edit.previousSuggestion ? window.BVReview.clone(edit.previousSuggestion) : null;
@@ -3258,7 +3271,7 @@
     render();
   }
   function deleteReviewEvent(stroke) {
-    if (protectDraft()) return;
+    if (protectDraft() || (stroke && protectHeldTarget(stroke.eventId))) return;
     if (!stroke || !stroke.eventId || !window.BVReview) return;
     var previousLabel = (state.manualLabels || []).find(function (label) { return String(label.eventId) === String(stroke.eventId); });
     if (!previousLabel) return;
@@ -3483,7 +3496,7 @@
     if (!state.labeling || !root || typeof root.querySelector !== "function") return false;
     var panel = root.querySelector(".bv-label-panel");
     if (!panel) return false;
-    var activeSuggestion = state.enabled && !firstThree ? suggestion : null;
+    var activeSuggestion = availableSuggestion();
     var saveLabel = draft.shot || (activeSuggestion && activeSuggestion.shot);
     var windowLabel = panel.querySelector("[data-bso-label-window]");
     if (windowLabel) windowLabel.textContent = (draft.start || "current timestamp") + " → " + (draft.end || "—");
@@ -3724,25 +3737,29 @@
     var target = editingEventId && openings.find(function (item) {
       return item.shots.some(function (shot) { return shot.id === editingEventId; });
     });
-    if (firstThree && editingEventId && !target && !draft.dirty) {
-      editingEventId = null;
-      draft = newDraft();
-    }
     if (!openings.length || (editingEventId && !target)) firstThree = false;
     var entry = firstThree && (target || openings.find(function (item) { return item.group.id === openingId; }) || openings[0]);
     var formats = ui.segmented(["Singles", "Doubles"], manualFormat, function (format) {
       if (format === manualFormat) return;
-      heldDrafts[manualFormat] = { draft: draft, openingId: openingId };
-      manualFormat = format;
+      heldDrafts[manualFormat] = { draft: draft, openingId: openingId, saved: Boolean(editingEventId && labelForEvent(editingEventId)) };
       var held = heldDrafts[format];
+      if (held && draft.dirty && editingEventId && held.draft.eventId === editingEventId) held = null;
+      manualFormat = format;
       draft = held ? held.draft : newDraft();
+      if (held && held.saved && !draft.dirty) draft = newDraft(labelForEvent(draft.eventId));
       editingEventId = draft.eventId;
       if (held) openingId = held.openingId;
       delete heldDrafts[format];
       render();
     }, true);
     body.appendChild(ui.el("div", { className: "bv-manual-tabs" }, [formats, openings.length ? ui.segmented(["All shots", "First 3 shots"], firstThree ? "First 3 shots" : "All shots", function (mode) {
-      firstThree = mode === "First 3 shots"; render();
+      firstThree = mode === "First 3 shots";
+      if (firstThree && editingEventId && !target) {
+        if (protectDraft()) { firstThree = false; return; }
+        editingEventId = null;
+        draft = newDraft();
+      }
+      render();
     }, true) : null]));
     if (entry) {
       openingId = entry.group.id;
@@ -3800,7 +3817,7 @@
     var player = window.BVAnalysis.hitter({ player: draft.playerId });
     return { ids: ids, error: player && !ids.includes(player) ? "Choose a player on the right side or clear the name." : "" };
   }
-  function playerPicker(ids) {
+  function playerPicker(ids, reason) {
     var selected = window.BVAnalysis.hitter({ player: draft.playerId });
     function choose(player) {
       draft.playerId = window.BVAnalysis.hitter({ player: draft.playerId }) === player ? null : player;
@@ -3809,7 +3826,7 @@
       draft.playerChanged = true;
       syncManualDraft();
     }
-    var controls = ids.length ? ui.segmented(ids, selected, choose, true, "data-bso-player-id") : ui.el("p", {}, ["Check the server and match format first."]);
+    var controls = ids.length ? ui.segmented(ids, selected, choose, true, "data-bso-player-id") : ui.el("p", {}, [reason || "Check the server and match format first."]);
     if (!draft.playerId || ids.includes(selected)) return controls;
     // A conflicting imported hitter must remain visible and clearable without
     // becoming a legal choice for the return or the third shot.
@@ -3824,29 +3841,23 @@
   function syncChoices(panel, entry, saveLabel) {
     var choices = draftChoices(entry);
     var box = panel.querySelector("[data-player-choices]");
-    var key = choices.ids.join(",");
+    var reason = !choices.ids.length && choices.error || "";
+    var key = choices.ids.join(",") + reason;
     if (box.getAttribute("data-options") !== key) {
       box.setAttribute("data-options", key);
-      box.replaceChildren(playerPicker(choices.ids));
+      box.replaceChildren(playerPicker(choices.ids, reason));
     }
     var save = panel.querySelector("[data-bso-label-save]");
     save.disabled = !saveLabel || Boolean(choices.error);
     if (choices.error && draft.dirty) panel.querySelector("[data-pending]").textContent = choices.error;
+    else if (draft.dirty && !draft.shot) panel.querySelector("[data-pending]").textContent = "Choose a shot or Cancel.";
+    var hint = panel.querySelector(".bv-manual-suggestion");
+    if (hint) hint.hidden = Boolean(draft.dirty);
   }
   function manualPanel() {
     fileMenu = null;
-    // Offline mode has no suggestion source. Fixture suggestions only enter
-    // the correction path when the live overlay is explicitly enabled.
-    var activeSuggestion = state.enabled && !firstThree ? suggestion : null;
-    var saveLabel = draft.shot || (activeSuggestion && activeSuggestion.shot);
-    var saveActionLabel = editingEventId ? "Save correction" : draft.shot ? "Save label" : activeSuggestion ? "Accept suggestion" : "Save label";
-    var canDelete = Boolean(editingEventId && labelForEvent(editingEventId));
-    var saveButton = ui.button(saveActionLabel, { variant: "primary", size: "sm", disabled: !saveLabel, onClick: saveDraft });
-    saveButton.setAttribute("data-bso-label-save", "true");
     var panel = ui.panel("Manual labeling", { layoutId: "manual", icon: "pencil", mediaTime: state.time, className: "bv-label-panel bv-overlay-label", bodyStyle: { flex: "1" }, collapsed: panelCollapsed("manual"), onToggleCollapse: function (value) { togglePanelCollapsed("manual", value); }, actions: [ui.kbd("Esc"), ui.iconButton("x", "Close manual labeling", { size: "sm", onClick: closeLabeling })] }, []);
     panel.tabIndex = 0;
-    panel.setAttribute("data-bso-label-mode", editingEventId ? "edit" : "create");
-    panel.setAttribute("data-bso-draft-state", saveLabel ? "dirty" : "ready");
     panel.setAttribute("data-bso-media-time", state.time || "");
     var body = panel.querySelector(".bv-panel-body");
     // A collapsed panel renders only its header bar; the form is rebuilt when
@@ -3854,6 +3865,16 @@
     if (body) {
       body.appendChild(ui.el("div", { className: "bv-helper" }, ["Manual / offline mode · Playback is read-only."]));
       var entry = manualList(body);
+      // Offline mode has no suggestion source. Fixture suggestions only enter
+      // the correction path when the live overlay is explicitly enabled.
+      var activeSuggestion = availableSuggestion();
+      var saveLabel = draft.shot || (activeSuggestion && activeSuggestion.shot);
+      var saveActionLabel = editingEventId ? "Save correction" : draft.shot ? "Save label" : activeSuggestion ? "Accept suggestion" : "Save label";
+      var canDelete = Boolean(editingEventId && labelForEvent(editingEventId));
+      var saveButton = ui.button(saveActionLabel, { variant: "primary", size: "sm", disabled: !saveLabel, onClick: saveDraft });
+      saveButton.setAttribute("data-bso-label-save", "true");
+      panel.setAttribute("data-bso-label-mode", editingEventId ? "edit" : "create");
+      panel.setAttribute("data-bso-draft-state", saveLabel ? "dirty" : "ready");
       body.appendChild(ui.el("div", { className: "bv-edit-bar" }, [ui.el("strong", { "data-pending": "true", role: "status" }), saveButton,
         ui.button("Cancel", { variant: "ghost", size: "sm", onClick: function () {
           if (!draft.dirty) editingEventId = null;
@@ -3886,9 +3907,12 @@
     }, 0);
     return panel;
   }
+  function availableSuggestion() {
+    return !draft.dirty && !firstThree && state.enabled && suggestion;
+  }
   function saveDraft() {
     if (draft.shot) saveManual(draft.shot);
-    else if (!firstThree && state.enabled && suggestion) acceptSuggestion();
+    else if (availableSuggestion()) acceptSuggestion();
   }
   function saveManual(shot) {
     if (!shot || !window.BVReview) return;
@@ -3947,7 +3971,7 @@
     render();
   }
   function deleteExistingLabel() {
-    if (protectDraft()) return;
+    if (protectDraft() || protectHeldTarget(editingEventId)) return;
     var existing = editingEventId && labelForEvent(editingEventId);
     if (!existing || !window.BVReview) return;
     var edit = {
@@ -4045,7 +4069,7 @@
       draft.end = formatMediaTime(currentMediaTimestamp());
       event.preventDefault();
       syncManualDraft();
-    } else if (event.key === "Enter" && (draft.shot || suggestion)) {
+    } else if (event.key === "Enter" && (draft.shot || availableSuggestion())) {
       event.preventDefault();
       saveDraft();
     }

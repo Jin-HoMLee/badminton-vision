@@ -190,7 +190,7 @@
       intention: field("intention") || field("Intention"),
       impact: field("impact") || field("Impact"),
       direction: field("direction") || field("Direction"),
-      player: stroke.player != null ? stroke.player : stroke.playerId != null ? stroke.playerId : "",
+      player: root.BVAnalysis ? root.BVAnalysis.exportPlayer(stroke) : stroke.player || stroke.playerId || stroke.player_id || "",
       provenance: stroke.provenance != null ? (typeof stroke.provenance === "string" ? stroke.provenance : JSON.stringify(stroke.provenance)) : stroke.source || "manual"
     };
   }

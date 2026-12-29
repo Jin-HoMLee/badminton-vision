@@ -702,7 +702,7 @@
       intention: dimension("Intention"),
       impact: dimension("Impact"),
       direction: dimension("Direction"),
-      player: normalized.player || "",
+      player: exportPlayer(normalized.original || normalized, normalized.player),
       provenance: normalized.provenance == null ? "" : typeof normalized.provenance === "string" ? normalized.provenance : JSON.stringify(normalized.provenance)
     };
   }
@@ -801,8 +801,16 @@
 
   var shotFamilies = ["Serve", "Clear", "Drop", "Smash", "Half Smash", "Lift", "Net Shot", "Net Kill", "Push", "Drive", "Block"];
   var serveOptions = { serveType: ["Short", "Flick", "High"], servePlacement: ["To the T", "Middle", "Across", "Outside"] };
+  function playerAliases(record) {
+    return [record.player, record.playerId, record.player_id].filter(function (id) { return id != null && String(id).trim(); });
+  }
+  function exportPlayer(record, fallback) {
+    var aliases = playerAliases(record);
+    if (!aliases.length) return fallback || "";
+    return aliases.every(function (id) { return id === aliases[0]; }) ? aliases[0] : hitter(record);
+  }
   function hitter(record) {
-    var ids = [record.player, record.playerId, record.player_id].filter(function (id) { return id != null && String(id).trim(); }).map(function (id) {
+    var ids = playerAliases(record).map(function (id) {
       var match = /^(?:player\s+)?([ab][12]?)$/i.exec(String(id).trim());
       return match ? match[1].toUpperCase() : "";
     });
@@ -978,7 +986,7 @@
   }
 
   root.BVAnalysis = {
-    families: shotFamilies, serveOptions: serveOptions, hitter: hitter, videoScope: videoScope,
+    families: shotFamilies, serveOptions: serveOptions, hitter: hitter, exportPlayer: exportPlayer, videoScope: videoScope,
     groupLabels: groupLabels, opening: opening, compareOpenings: compareOpenings,
     shotFields: SHOT_FIELDS,
     manualShotFields: SHOT_FIELDS.concat(["player", "provenance"]),

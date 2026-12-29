@@ -819,6 +819,7 @@ button:focus-visible, [tabindex]:focus-visible { outline: none; box-shadow: var(
 .bv-label-panel .bv-edit-bar { position: sticky; top: 0; z-index: 1; background: var(--ink-800); padding-block: 4px; }
 .bv-label-panel .bv-segment-window { flex-wrap: wrap; padding: 6px; }
 .bv-label-panel .bv-field-label { font: var(--type-ui-sm); color: var(--text-body); margin: 10px 0 4px; text-transform: none; letter-spacing: normal; }
+.bv-label-panel .bv-panel-body:has(> [data-bso-source-provenance][open]) .bv-file-menu { top: 100%; bottom: auto; }
 .bv-label-panel .bv-panel-body:has(> [data-bso-source-provenance][open]) > :not(.bv-file-bar, .bv-import-result, [data-bso-source-provenance]) { display: none; }
 .bv-label-panel .bv-feed-shot { white-space: normal; }
 .bv-label-panel .bv-feed-copy { column-gap: 6px; }
