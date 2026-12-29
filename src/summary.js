@@ -265,7 +265,6 @@
     var button = disclosureButton(key, id, rallyId == null ? title : count, panel, title);
     return { button: button, panel: panel };
   }
-  var selectedOpening = new URLSearchParams(window.location.search).get("rally"), checkNotice = "";
   function openingCheck(groups) {
     var map = (storedState.openingsByVideo || {})[openingKey];
     var version = (storedState.matchVersions || {})[openingKey] || "";
@@ -448,6 +447,7 @@
       body
     ]);
   }
+  var selectedOpening = new URLSearchParams(window.location.search).get("rally"), checkNotice = "";
   var from = new URLSearchParams(window.location.search).get("from");
   var openingKey = /^https?:\/\//i.test(from) ? window.BVState.videoKeyForUrl(from) : null;
   var review = null;
