@@ -26,6 +26,7 @@
     // The player timeline and developer panel share reviews, not shot drafts.
     // Each canonical JSON document is owned by its stable video key.
     rallyReviewsByVideo: {},
+    scoresByVideo: {},
     // Intake receipts survive undo/import so repeat estimates cannot restore
     // a draft the reviewer deliberately removed from the document.
     rallyEstimateReceiptsByVideo: {},
@@ -669,6 +670,7 @@
     value.panels = Object.assign({}, defaults.panels, copyPanelVisibility(raw.panels));
     value.settings = Object.assign({}, defaults.settings, copySettings(raw.settings));
     value.sourceProvenanceByVideo = copySourceProvenanceMap(raw.sourceProvenanceByVideo, options);
+    value.scoresByVideo = copyRallyReviewMap(raw.scoresByVideo);
     value.rallyReviewsByVideo = copyRallyReviewMap(raw.rallyReviewsByVideo);
     value.rallyEstimateReceiptsByVideo = copyRallyReviewMap(raw.rallyEstimateReceiptsByVideo);
     value.panelOverrides = copyPanelOverrides(raw.panelOverrides);

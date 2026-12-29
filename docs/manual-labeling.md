@@ -16,9 +16,17 @@ If saving fails, reopen **Label it myself** and choose **Retry save**. If anothe
    Open **Match summary → First 3 shots** once that rally is reviewed, even if another is pending. The return must come from the receiving side and the third shot from the server or their partner. **Next unchecked** finds another eligible opening. **Edit labels** returns to the selected rally without seeking.
 5. Choose **Confirm first 3 shots** only if you marked every contact from the serve through the third shot. A fifth-shot smash can look like the third shot if you skipped two contacts. Mark missing shots in All shots first. **Undo confirmation** keeps the labels. Changing the opening, its serve details or rally bounds requires a fresh check, even after undo. A later shot does not. Confirmations stay local to the video and never travel in an export.
 
+## Find a rally by score
+
+In **Rally timeline**, choose a saved, reviewed rally. **Set score** records the game and score *before* the serve, Side A first. Start anywhere, even at 20-all in Game 3. **Love-all** fills both zeros; **Unknown** records just the game. Keep A and B on the same players when they change ends.
+
+**A won** or **B won** marks the point, not the last hitter. **Let** adds no point. You can mark any of these without a score or shots. Change your choice, **Clear result** to leave it unknown, or **Undo score** to reverse the last scoring edit on that rally. A suggested score counts only when you mark that next rally. Change an earlier result and linked scores follow until a score you entered separately. After a cut, set the score yourself. **Check score** means a link or time changed; set it again before using it for lookup. Replacing the review clears the scores, even if the rally numbers match.
+
+The board shows the last marked score at the playhead. Points appear at rally end, not before. Select a game to jump to its first recorded serve, or use **Find score** and choose **Go to serve** by rally number and time. A let and its replay can have the same score. In **Match summary**, game buttons instead filter reviewed rallies and openings without seeking. **Match** restores all games and unscored rallies. These local marks do not affect opening checks, rankings, CSV or JSON exports.
+
 ## Compare returns
 
-Open **Match summary** from the editor header. Above the full Reviewed rallies table, **Patterns in the first 3 shots** compares confirmed openings by format and serving side. Choose a return bar to see the replies, then choose it again to clear the filter. Counts always use all confirmed openings on that side. The most frequent sequences appear first, earliest first on ties. Different hitters, strokes or serve details (including blanks) make separate patterns.
+Open **Match summary** from the editor header. Above the full Reviewed rallies table, **Patterns in the first 3 shots** compares confirmed openings by format and serving side. Choose a return bar to see the replies, then choose it again to clear the filter. Counts use all confirmed openings on that side in the selected game or match. The most frequent sequences appear first, earliest first on ties. Different hitters, strokes or serve details (including blanks) make separate patterns.
 
 The arrows show shot order. A red sword marks Smash, Half Smash and Net Kill, a blue shield marks Lift, and a grey flat arrow marks Drive. Other strokes use their shot symbols. These cues do not measure shuttle flight, rate a player or change Intention. Choose a time to open the rally without seeking. Unconfirmed openings, tied times, missing or conflicting shots and unassigned servers have separate explanations. A shot may end on the rally boundary, but an overrun appears only under **Not grouped**.
 

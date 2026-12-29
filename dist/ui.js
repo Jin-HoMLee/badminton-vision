@@ -14,6 +14,7 @@
     "pan-right": [["path", { d: "M4 12h16" }], ["path", { d: "m15 7 5 5-5 5" }], ["path", { d: "M10 7v10" }]],
     "interval-start": [["rect", { x: "3", y: "8", width: "18", height: "8", rx: "1" }], ["line", { x1: "11", y1: "4", x2: "11", y2: "20" }], ["line", { x1: "4", y1: "5", x2: "4", y2: "19" }]],
     "interval-end": [["rect", { x: "3", y: "8", width: "18", height: "8", rx: "1" }], ["line", { x1: "13", y1: "4", x2: "13", y2: "20" }], ["line", { x1: "20", y1: "5", x2: "20", y2: "19" }]],
+    search: [["circle", { cx: 10, cy: 10, r: 7 }], ["path", { d: "m15 15 6 6" }]],
     undo: [["path", { d: "M9 14 4 9l5-5" }], ["path", { d: "M4 9h10a6 6 0 0 1 0 12h-1" }]],
     redo: [["path", { d: "m15 14 5-5-5-5" }], ["path", { d: "M20 9H10a6 6 0 0 0 0 12h1" }]],
     "zoom-in": [["circle", { cx: "11", cy: "11", r: "7" }], ["line", { x1: "11", y1: "8", x2: "11", y2: "14" }], ["line", { x1: "8", y1: "11", x2: "14", y2: "11" }], ["line", { x1: "16.5", y1: "16.5", x2: "21", y2: "21" }]],
@@ -345,5 +346,37 @@
     trigger.addEventListener("mouseenter", function () { setOpen(true); }); trigger.addEventListener("mouseleave", function () { setOpen(false); }); trigger.addEventListener("focus", function () { setOpen(true); }); trigger.addEventListener("blur", function () { setOpen(false); }); trigger.addEventListener("click", function () { setOpen(tooltip.style.display === "none"); }); wrapper.appendChild(trigger); wrapper.appendChild(tooltip); return wrapper;
   }
 
-  root.BVUI = { el: el, icon: icon, button: button, iconButton: iconButton, badge: badge, kbd: kbd, confidence: confidence, statusChip: statusChip, panel: panel, callout: callout, stepDots: stepDots, segmented: segmented, toggle: toggle, chip: chip, stat: stat, mixBar: mixBar, strokeFeedItem: strokeFeedItem, suggestionRow: suggestionRow, dimensionAxis: dimensionAxis, shotPicker: shotPicker, courtDiagram: courtDiagram, legend: legend, rallyRow: rallyRow, emptyState: emptyState, infoTip: infoTip };
+  function scoreBoard(rows, time, choose, scope) {
+    var summary = time === null;
+    var games = new Map();
+    rows.forEach(function (row) { if (row.game && !games.has(row.game)) games.set(row.game, row); });
+    var board = el("div", { className: "bv-score-board", role: "group", "aria-label": summary ? "Filter by game" : "Score at playhead" }, [
+      el("div", { className: "bv-score-sides" }, ["Last marked", el("b", { className: "bv-side-a" }, ["Side A"]), el("b", { className: "bv-side-b" }, ["Side B"])])
+    ]);
+    function update(clock) {
+      games.forEach(function (first, game) {
+        var score = root.BVRallyLabeler.scoreAt(rows, game, clock);
+        var column = columns.get(game);
+        var label = (summary ? "Filter by Game " : "Go to first serve in Game ") + game + (score ? ", Side A " + score[0] + ", Side B " + score[1] : ", score unknown");
+        if (column.button.getAttribute("aria-label") === label) return;
+        column.button.setAttribute("aria-label", label);
+        column.a.textContent = score ? String(score[0]) : "–";
+        column.b.textContent = score ? String(score[1]) : "–";
+      });
+    }
+    var columns = new Map();
+    games.forEach(function (first, game) {
+      var a = el("b"), b = el("b");
+      var control = el("button", { type: "button", "data-score-game": String(game), "aria-pressed": summary ? scope === game : null,
+        onClick: function () { choose(first); } }, ["Game " + game, a, b]);
+      columns.set(game, { button: control, a: a, b: b });
+      board.appendChild(control);
+    });
+    if (!games.size) board.appendChild(el("div", {}, ["Score", el("b", {}, ["–"]), el("b", {}, ["–"])]));
+    update(summary ? Infinity : time);
+    board.updateScore = update;
+    return board;
+  }
+
+  root.BVUI = { scoreBoard: scoreBoard, el: el, icon: icon, button: button, iconButton: iconButton, badge: badge, kbd: kbd, confidence: confidence, statusChip: statusChip, panel: panel, callout: callout, stepDots: stepDots, segmented: segmented, toggle: toggle, chip: chip, stat: stat, mixBar: mixBar, strokeFeedItem: strokeFeedItem, suggestionRow: suggestionRow, dimensionAxis: dimensionAxis, shotPicker: shotPicker, courtDiagram: courtDiagram, legend: legend, rallyRow: rallyRow, emptyState: emptyState, infoTip: infoTip };
 })(typeof globalThis !== "undefined" ? globalThis : window);

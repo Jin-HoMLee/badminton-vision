@@ -403,7 +403,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 // Chrome storage has no compare-and-set. All writers of bvState share this queue;
 // a popup snapshot never owns the editor's per-video data.
 const matchFields = ['manualLabelsByVideo', 'labelUndoByVideo', 'sourceProvenanceByVideo',
-  'rallyReviewsByVideo', 'rallyEstimateReceiptsByVideo', 'matchFormatsByVideo', 'openingsByVideo'];
+  'rallyReviewsByVideo', 'scoresByVideo', 'rallyEstimateReceiptsByVideo', 'matchFormatsByVideo', 'openingsByVideo'];
 let writes = Promise.resolve();
 function currentOpening(raw, key, id) {
   const matches = item => (!item.videoKey || item.videoKey === key) && (!item.videoUrl || BVState.videoKeyForUrl(item.videoUrl) === key);

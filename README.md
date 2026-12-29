@@ -8,7 +8,7 @@
 
 ## What it does
 
-Badminton Vision adds a lightweight analysis overlay on top of badminton videos you watch on YouTube. Everything runs in your browser: on-device body-pose and racket detection, a conservative shuttle-candidate tracker, optional four-corner court calibration, and a confidence-aware stroke feed with manual labeling and CSV export. There is no account, no upload, no remote inference, and no token meter — and the overlay never pauses, mutes, resizes, or re-renders the video it sits beside. Only deliberate rally-bar or playhead actions seek the video.
+Badminton Vision adds a lightweight analysis overlay on top of badminton videos you watch on YouTube. Everything runs in your browser: on-device body-pose and racket detection, a conservative shuttle-candidate tracker, optional four-corner court calibration, and a confidence-aware stroke feed with manual labeling and CSV export. There is no account, no upload, no remote inference, and no token meter — and the overlay never pauses, mutes, resizes, or re-renders the video it sits beside. Only deliberate rally, playhead or score jumps seek the video.
 
 ## Key features
 
@@ -50,7 +50,7 @@ Implementation and runtime details live in [`docs/runtime.md`](docs/runtime.md) 
 
 ## 1. Product promise
 
-While a user watches a badminton match on `youtube.com/watch`, Badminton Stats Overlay (BSO) builds a rally timeline and lightweight statistics locally. It adds a sibling overlay over the player; it never pauses, mutes, resizes, replaces, or re-renders the YouTube video. In either rally timeline, choosing a rally bar or moving the playhead deliberately seeks the video. Selecting shots and returning from Match summary never seek. Automatic analysis is a suggestion layer. Manual labeling is always available and exports portable CSV data.
+While a user watches a badminton match on `youtube.com/watch`, Badminton Stats Overlay (BSO) builds a rally timeline and lightweight statistics locally. It adds a sibling overlay over the player; it never pauses, mutes, resizes, replaces, or re-renders the YouTube video. In either rally timeline, choosing a rally bar or moving the playhead deliberately seeks the video. The Match editor also lets you mark points and jump to a game or a serve by score. Selecting shots and filtering or returning from Match summary never seek. Automatic analysis is a suggestion layer. Manual labeling is always available and exports portable CSV data.
 
 The product is designed for broadcast/pro footage and personal YouTube uploads. There is no account, upload, remote inference service, token meter, or required companion app in the MVP.
 
@@ -140,7 +140,7 @@ Rally-level fields may be appended in a documented section/record shape: rally i
 
 Synchronization must require no user interaction with the YouTube player:
 
-1. The content script observes the page's current `HTMLVideoElement` and uses `HTMLVideoElement.requestVideoFrameCallback` when available. It reads `mediaTime`, presentation metadata, dimensions, and playback state; the runtime never writes playback properties or player styles. Only explicit rally-bar and playhead actions in the Match editor or separate review panel can assign `currentTime`.
+1. The content script observes the page's current `HTMLVideoElement` and uses `HTMLVideoElement.requestVideoFrameCallback` when available. It reads `mediaTime`, presentation metadata, dimensions, and playback state; the runtime never writes playback properties or player styles. Only explicit rally-bar and playhead actions, including Match editor jumps to a game or a chosen serve, can assign `currentTime`.
 2. Frames are sampled/throttled by wall-clock and media time, then transferred to the MV3 offscreen analysis document. Inference runs off the page UI thread. Results are keyed by media timestamp/rally id.
 3. The sibling overlay is positioned from the video element's client rect and re-anchored with `ResizeObserver`/DOM observation for theater/fullscreen/resolution changes. All court coordinates are normalized before display.
 4. The renderer consumes the newest result whose timestamp is at or before the current media time. If inference is behind, retain the last result, show its age, and skip work; never wait by blocking playback and never seek to catch up.

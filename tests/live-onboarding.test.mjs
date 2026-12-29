@@ -4461,3 +4461,66 @@ test("a failed close write leaves Retry save reachable on reopening", async () =
   assert.doesNotMatch(textOf(live.overlayRoot()), /not saved/i);
   assert.equal(live.storage.bvState.labeling, true);
 });
+
+// Find score must seek only a chosen serve, never a hint, a near match or an edit.
+test("Match editor scores a two-shot rally independently and rewinds only on Go to serve", async () => {
+  const { broadcasts: [sample] } = JSON.parse(await readFile("corpus/rally-review.json", "utf8"));
+  const videoKey = `youtube:${new URL(sample.url).searchParams.get("v")}`;
+  const review = rallyModel.normalizeDocument({ source: { id: sample.broadcast, videoKey, videoUrl: sample.url }, intervals: sample.evidence.slice(3, 5) });
+  const labels = [
+    { eventId: "serve-b", shot: "Serve", player: "B", startSec: 1177.2, source: "manual" },
+    { eventId: "clear", shot: "Clear", player: "A", startSec: 1178.36, source: "manual" }
+  ];
+  const session = await createSession({ videoUrl: sample.url, storedState: { videoKey, labeling: true,
+    rallyReviewsByVideo: { [videoKey]: review }, manualLabelsByVideo: { [videoKey]: labels } } });
+  session.flushStorage();
+  const panel = () => session.overlayRoot().querySelector(".bv-label-panel");
+  const press = name => buttonWithText(panel(), name).click();
+  const field = (name, value) => {
+    const input = panel().querySelector(`[aria-label="${name}"]`);
+    input.value = String(value);
+    input.dispatchEvent({ type: "input", target: input });
+  };
+  const clock = session.video.currentTime;
+  press("Set score");
+  field("Game", 3); field("Side A", 20); field("Side B", 20);
+  press("Save score"); press("A won");
+  const saved = session.storageWrites.at(-1).bvState;
+  assert.equal(saved.scoresByVideo[videoKey].entries[0].result, "A");
+  assert.equal(rallyModel.serialize(saved.rallyReviewsByVideo[videoKey]), rallyModel.serialize(review));
+  assert.deepEqual(Array.from(saved.manualLabelsByVideo[videoKey], x => x.eventId), ["serve-b", "clear"]);
+  press("Let"); press("Undo score");
+  assert.equal(session.storageWrites.at(-1).bvState.scoresByVideo[videoKey].entries[0].result, "A");
+  press("Find score");
+  field("Game", 3); field("Side A", 21); field("Side B", 20);
+  assert.match(textOf(panel()), /No rally marked at this score/);
+  field("Side A", 20);
+  assert.equal(session.video.currentTime, clock);
+  press("Go to serve");
+  assert.equal(session.video.currentTime, 1177);
+  assert.equal(session.runtimeStarts, 0);
+});
+
+// A replacement review can have exactly the same times and interval IDs. Its scores must start empty.
+test("guarded scores survive popup snapshots but not a replacement review", async () => {
+  const { broadcasts: [sample] } = JSON.parse(await readFile("corpus/rally-review.json", "utf8"));
+  const key = `youtube:${new URL(sample.url).searchParams.get("v")}`;
+  const review = rallyModel.normalizeDocument({ source: { id: sample.broadcast, videoKey: key, videoUrl: sample.url }, intervals: sample.evidence.slice(3, 5) });
+  const live = await createSession({ videoUrl: sample.url, useWorker: true, storedState: { videoKey: key, labeling: true, rallyReviewsByVideo: { [key]: review } } });
+  live.flushStorage();
+  await live.drain();
+  const panel = () => live.overlayRoot().querySelector(".bv-label-panel");
+  const state = structuredClone(live.storage.bvState);
+  buttonWithText(panel(), "B won").click();
+  await live.drain();
+  assert.equal(await live.worker.send({ type: "STORE_MATCH", key, state, previous: state.matchVersions[key] || "", version: "stale", checks: {} }), false);
+  await live.worker.send({ type: "STORE_MATCH", state });
+  assert.equal(live.storage.bvState.scoresByVideo[key].entries[0].result, "B");
+  buttonWithText(panel(), "Import review JSON").click();
+  const input = live.documentRef.querySelector("[data-bso-rally-import-input]");
+  input.files = [{ name: "review.json", text: () => rallyModel.serialize(review) }];
+  input.dispatchEvent({ type: "change", target: input });
+  await live.drain();
+  assert.equal(live.storage.bvState.scoresByVideo[key], undefined);
+  assert.equal(buttonWithText(panel(), "B won").getAttribute("aria-pressed"), "false");
+});
