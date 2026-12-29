@@ -121,6 +121,8 @@ Carry over the tested shuttle-insights workflow and taxonomy:
 - Show segment timestamps, selected shot, and the same five dimension axes where applicable.
 - Export CSV from the panel. Manual labels are first-class records, not a degraded/trial mode.
 
+Manual doubles is the exception to the automatic tracking deferral in §9: choose A1/A2 or B1/B2 yourself. In singles use A/B. The [manual labeling guide](docs/manual-labeling.md) explains how to check the first three shots and compare returns in Match summary.
+
 ### 4.5 Match summary / export
 
 The summary must show match duration, rally/shot counts, average rally length, shot mix, winner/error attribution, and a ranked list of top rallies. Each top rally shows its video timestamp and index score. MVP does not programmatically seek the player; it exposes a timestamp/review affordance without violating the no-touch playback rule.
@@ -227,7 +229,7 @@ The four user clicks are the four image positions corresponding to `(0,0)`, `(6.
 
 In scope: local YouTube capture, independently runnable player/pose, shuttle, and racket evidence where feasible, optional manual court calibration for map-relative outputs, four coarse automatic shot families, confidence-aware suggestions, manual 11-class labeling, live feed/stats/minimap, deterministic index, winner/error review states, and CSV export.
 
-Out of scope until validated: automatic court detection, fine-grained 18-class ML classification, authoritative officiating, calibrated smash speed, doubles-specific behavior, automatic highlight clipping, live pro coaching, cloud inference, and any model licensing path not cleared for distribution.
+Out of scope until validated: automatic court detection, fine-grained 18-class ML classification, authoritative officiating, calibrated smash speed, automatic doubles tracking, automatic highlight clipping, live pro coaching, cloud inference, and any model licensing path not cleared for distribution.
 
 The existing shuttle-insights extension is the reuse foundation for the manual panel, glossary, drag/resize/theme behavior, and CSV schema (83/83 tests in the reuse audit). The technical feasibility report recommends an MV3 offscreen document, `requestVideoFrameCallback`, WebGPU-first ONNX Runtime Web, and a TrackNet browser spike before promising reliable shuttle tracking. The highest-risk implementation item remains TrackNet-in-browser; this PRD intentionally does not hide that risk behind the wireframe.
 

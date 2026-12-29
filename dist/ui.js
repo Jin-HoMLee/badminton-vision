@@ -266,9 +266,17 @@
   function strokeFeedItem(stroke, onClick) {
     var unknown = stroke.status === "unclassified";
     var sourceTone = stroke.status === "corrected" ? "info" : stroke.status === "unclassified" ? "unknown" : "in";
-    var sourceLabel = stroke.fixtureRow ? "fixture" : stroke.source === "manual" ? "manual" : stroke.source === "auto" ? "suggestion" : stroke.status;
+    var player = root.BVAnalysis && root.BVAnalysis.hitter(stroke);
+    var manual = ["manual", "manual-edit", "manual-correction"].includes(stroke.source);
+    var sourceLabel = stroke.fixtureRow ? "fixture" : manual ? "manual" : stroke.source === "auto" ? "suggestion" : stroke.status;
     if (stroke.fixtureRow) sourceTone = "neutral";
-    var row = el("div", { className: "bv-feed-row" + (stroke.selected ? " selected" : "") + (stroke.source === "manual" && !stroke.fixtureRow ? " manual" : ""), role: onClick ? "button" : null, tabindex: onClick ? "0" : null, "data-bso-event-id": stroke.eventId, "data-bso-label-source": stroke.fixtureRow ? "fixture" : stroke.source || "unknown", onClick: onClick }, [el("span", { className: "bv-feed-seq" }, [stroke.sequence]), el("span", { className: "bv-feed-player " + (stroke.player === "B" || stroke.playerId === "B" ? "b" : "") }), el("span", { className: "bv-feed-copy" }, [el("span", { className: "bv-feed-shot" + (unknown ? " unknown" : "") }, [unknown ? "unclassified" : stroke.shot]), el("span", { className: "bv-feed-time" }, [stroke.time || "—"]) ]), el("span", { className: "bv-feed-meta" }, [stroke.confidence !== undefined && stroke.confidence !== null ? confidence(stroke.confidence, { showValue: false }) : null, badge(sourceLabel, sourceTone)] )]);
+    var row = el("div", { className: "bv-feed-row" + (stroke.selected ? " selected" : "") + (manual && !stroke.fixtureRow ? " manual" : ""), role: onClick ? "button" : null, tabindex: onClick ? "0" : null, "data-bso-event-id": stroke.eventId, "data-bso-label-source": stroke.fixtureRow ? "fixture" : stroke.source || "unknown", onClick: onClick }, [el("span", { className: "bv-feed-seq" }, [stroke.sequence]), el("span", { className: "bv-feed-player " + (!player ? "unknown" : player[0] === "B" ? "b" : "") }), el("span", { className: "bv-feed-copy" }, [el("span", { className: "bv-feed-shot" + (unknown ? " unknown" : "") }, [unknown ? "unclassified" : stroke.shot]), el("span", { className: "bv-feed-time" }, [stroke.time || "—"]) ]), el("span", { className: "bv-feed-meta" }, [stroke.confidence !== undefined && stroke.confidence !== null ? confidence(stroke.confidence, { showValue: false }) : null, badge(sourceLabel, sourceTone)] )]);
+    if (manual) {
+      var copy = row.querySelector(".bv-feed-copy");
+      var details = stroke.shot === "Serve" && [stroke.serveType, stroke.servePlacement].filter(Boolean).join(" · ");
+      if (details) copy.appendChild(el("small", { className: "bv-serve-details" }, [details]));
+      copy.appendChild(el("small", {}, [player || (root.BVAnalysis && root.BVAnalysis.exportPlayer(stroke)) || "Unknown"]));
+    }
     if (onClick) row.addEventListener("keydown", function (event) { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onClick(event); } });
     return row;
   }

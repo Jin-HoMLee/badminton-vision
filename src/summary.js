@@ -40,24 +40,7 @@
   }
   function manualDatasetSummary() {
     var key = openingKey || storedState.videoKey || window.BVState.videoKeyForUrl(currentVideoUrl());
-    function matchesKey(value) {
-      if (value == null || value === "") return true;
-      if (typeof value === "object") return matchesKey(value.key) && matchesKey(value.id) && matchesKey(value.videoKey);
-      if (/^https?:/i.test(value)) return matchesUrl(value);
-      return value === key || "youtube:" + value === key;
-    }
-    function matchesUrl(value) {
-      if (value == null || value === "") return true;
-      if (typeof value === "object") return matchesUrl(value.url) && matchesUrl(value.href);
-      return window.BVState.videoKeyForUrl(value) === key;
-    }
-    function inScope(value) {
-      return [value.videoKey, value.video_key, value.videoId, value.video_id].every(matchesKey) &&
-        [value.videoUrl, value.video_url, value.url].every(matchesUrl) &&
-        [value.video, value.videoInfo, value.video_info].every(function (video) {
-          return !video || typeof video !== "object" || (matchesKey(video) && matchesUrl(video) && inScope(video));
-        });
-    }
+    var inScope = window.BVAnalysis.videoScope(key);
     // Feed ordering breaks time and sequence ties by first occurrence, across
     // both accepted suggestions and manual labels. Corrections keep that slot.
     var overrides = new Map();
@@ -149,29 +132,93 @@
     return (!record.videoKey || record.videoKey === key) && (!record.videoUrl || window.BVState.videoKeyForUrl(record.videoUrl) === key);
   }
   function seconds(ms) { return (ms / 1000).toFixed(3); }
-  function groupLabels(rows, records) {
-    var groups = rows.map(function (row) {
-      return { id: row.rally_id, start: Math.round(row.start_sec * 1000), end: Math.round(row.end_sec * 1000), items: [] };
-    });
-    var apart = [];
-    function start(record) { return record.startSec == null || record.invalidStart ? Infinity : Math.round(record.startSec * 1000); }
-    var index = 0;
-    records.slice().sort(function (a, b) { return start(a) - start(b); }).forEach(function (record) {
-      var ms = start(record);
-      var end = record.endSec == null ? null : Math.round(record.endSec * 1000);
-      // Reviewed rows are chronological and non-overlapping. A shared endpoint
-      // belongs to the later row, but a segment can finish on the earlier end.
-      while (index < groups.length && groups[index].end <= ms) index++;
-      var group = groups[index];
-      var reason = "";
-      if (record.invalidStart) reason = "Invalid start time";
-      else if (record.startSec == null) reason = "Missing start time";
-      else if (record.invalidEnd || (end != null && end < ms)) reason = "Invalid end time";
-      else if (!group || ms < group.start) reason = "Outside the reviewed rallies";
-      else if (end != null && end > group.end) reason = "Ends after " + group.id;
-      (reason ? apart : group.items).push({ record: record, reason: reason });
-    });
-    return { groups: groups, apart: apart };
+  var selectedSide = "", selectedReturn = "", patternPage = 0;
+  var patternControls = new Map(), linkedRows = new Map();
+  function cue(shot, legend) {
+    var attack = ["Smash", "Half Smash", "Net Kill"].includes(shot);
+    var tone = attack ? "Attack" : shot === "Lift" ? "Defence" : shot === "Drive" ? "Neutral" : "";
+    var name = legend ? tone : shot || "Unclassified";
+    if (!tone) return ui.el("strong", {}, [name]);
+    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true");
+    var path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", attack ? "M8 13 16 3 21 3 21 8 11 16 M5 10 14 19 M3 21 9 15 M2 18 6 22" :
+      shot === "Lift" ? "M12 2 21 6V11Q21 18 12 22Q3 18 3 11V6Z" : "M3 12H21M16 7L21 12 16 17");
+    svg.appendChild(path);
+    return ui.el("strong", { className: "bv-cue " + tone.toLowerCase(), "aria-label": legend ? tone : name + ", " + tone }, [svg, name]);
+  }
+  function patternButton(key, children, action, selected) {
+    var button = ui.el("button", { type: "button", "aria-pressed": selected, onClick: function () {
+      reviewSnapshot = null;
+      action();
+    } }, children);
+    patternControls.set(key, button);
+    return button;
+  }
+  function timeLink(entry) {
+    var group = entry.group;
+    var button = ui.el("button", { type: "button", onClick: function () {
+      expanded = "row:" + group.id;
+      syncDisclosures();
+      var link = disclosures.get(expanded);
+      (link ? link.button : linkedRows.get(group.id)).focus();
+    } }, [window.BVRallyLabeler.formatSeconds(group.start / 1000)]);
+    patternControls.set("time:" + group.id, button);
+    return button;
+  }
+  function exclusions(title, entries) {
+    if (!entries.length) return null;
+    var list = ui.el("ul", {}, entries.map(function (entry) { return ui.el("li", {}, [timeLink(entry), " ", entry.reason]); }));
+    var button = disclosureButton(title, "exclusions-" + disclosures.size, title + " (" + entries.length + ")", list);
+    return ui.el("div", {}, [button, list]);
+  }
+  function patterns(groups) {
+    var api = window.BVAnalysis;
+    var map = (storedState.openingsByVideo || {})[openingKey];
+    var model = api.compareOpenings(groups.map(function (g) { return api.opening(g, openingKey, map); }));
+    var side = model.sides.find(function (s) { return s.key === selectedSide; }) || model.sides[0];
+    var children = [ui.el("h3", {}, ["Patterns in the first 3 shots"])];
+    if (side) {
+      if (side.key !== selectedSide) { selectedSide = side.key; selectedReturn = ""; patternPage = 0; }
+      children.push(ui.el("div", { className: "bv-pattern-line" }, model.sides.map(function (item) {
+        return patternButton(item.key, [item.key], function () { selectedSide = item.key; selectedReturn = ""; patternPage = 0; render(); }, item === side);
+      })), ui.el("p", {}, [side.total + " of " + (side.total + side.excluded.length) + " openings confirmed"]));
+    }
+    if (!side || !side.total) { selectedReturn = ""; patternPage = 0; }
+    if (side && side.total) {
+      if (!side.returns.some(function (r) { return r.key === selectedReturn; })) selectedReturn = "";
+      children.push(ui.el("div", { className: "bv-pattern-line" }, [cue("Smash", true), cue("Lift", true), cue("Drive", true), "Guide only"]));
+      children.push(ui.el("h4", {}, [(side.side === "A" ? "B" : "A") + "’s returns"]));
+      side.returns.forEach(function (item) {
+        var active = selectedReturn === item.key;
+        var bar = patternButton("return:" + item.key, [cue(item.key), ui.el("span", {}, [ui.el("i", { style: { width: 100 * item.entries.length / side.total + "%" } })]), item.entries.length], function () {
+          selectedReturn = active ? "" : item.key; patternPage = 0; render();
+        }, active);
+        bar.className = "bv-return";
+        var description = bar.children[0].getAttribute("aria-label") || item.key;
+        bar.setAttribute("aria-label", description + " returns: " + item.entries.length + " of " + side.total);
+        children.push(bar);
+      });
+      var matches = side.patterns.filter(function (p) { return !selectedReturn || p.entries[0].shots[1].shot === selectedReturn; });
+      if (patternPage >= matches.length) patternPage = 0;
+      var entries = matches[patternPage].entries;
+      function page(direction) {
+        var button = patternButton("page:" + direction, [direction === 1 ? "Next" : "Previous"], function () {
+          patternPage = (patternPage + direction + matches.length) % matches.length; render();
+        });
+        button.setAttribute("aria-label", direction === 1 ? "Next pattern" : "Previous pattern");
+        return button;
+      }
+      children.push(ui.el("div", { className: "bv-pattern-line" }, [matches.length > 1 ? page(-1) : null,
+        ui.el("strong", { "aria-live": "polite" }, ["Pattern " + (patternPage + 1) + " of " + matches.length]), matches.length > 1 ? page(1) : null]));
+      children.push(ui.el("div", { className: "bv-order" }, entries[0].shots.map(function (shot, i) {
+        return ui.el("div", {}, [["1st shot", "2nd shot", "3rd shot"][i], ui.el("b", { className: "side-" + shot.player[0] }, [shot.player]), cue(shot.shot),
+          i ? null : ui.el("small", {}, [[shot.type, shot.placement].filter(Boolean).join(" · ")])]);
+      })));
+      children.push(ui.el("div", { className: "bv-pattern-line" }, [ui.el("strong", {}, [entries.length + " of " + side.total])].concat(entries.map(timeLink))));
+    } else children.push(ui.el("p", {}, ["In Manual labeling, mark the serve, return and third shot, then confirm the opening."]));
+    children.push(side ? exclusions("Not counted", side.excluded) : null, exclusions("Server not assigned", model.unassigned));
+    return ui.el("section", { className: "bv-patterns" }, children);
   }
   var expanded = null;
   var disclosures = new Map();
@@ -182,18 +229,23 @@
       entry.panel.hidden = key !== expanded;
     });
   }
-  function labelDisclosure(items, rallyId) {
-    var key = rallyId == null ? "apart" : "row:" + rallyId;
-    var id = "saved-labels-" + disclosures.size;
-    var count = items.length + (items.length === 1 ? " label" : " labels");
-    var title = rallyId == null ? "Not grouped (" + items.length + ")" : count + " for " + rallyId;
-    var button = ui.button(rallyId == null ? title : count, {
-      ariaLabel: title, iconRight: "chevron-down", size: "sm", onClick: function () {
+  function disclosureButton(key, id, label, panel, title) {
+    var button = ui.button(label, {
+      ariaLabel: title || label, iconRight: "chevron-down", size: "sm", onClick: function () {
         expanded = expanded === key ? null : key;
         syncDisclosures();
       }
     });
     button.setAttribute("aria-controls", id);
+    panel.setAttribute("id", id);
+    disclosures.set(key, { button: button, panel: panel });
+    return button;
+  }
+  function labelDisclosure(items, rallyId) {
+    var key = rallyId == null ? "apart" : "row:" + rallyId;
+    var id = "saved-labels-" + disclosures.size;
+    var count = items.length + (items.length === 1 ? " label" : " labels");
+    var title = rallyId == null ? "Not grouped (" + items.length + ")" : count + " for " + rallyId;
     var time = window.BVRallyLabeler.formatSeconds;
     var list = ui.el("ul", { className: "bv-saved-labels", "aria-label": title }, items.map(function (item) {
       var record = item.record;
@@ -203,13 +255,12 @@
       if (!player || /^(unknown|n\/a)$/i.test(player)) player = "Player unknown";
       if (/^[AB]$/.test(player)) player = "Player " + player;
       return ui.el("li", { "data-player": player }, [
-        ui.el("span", {}, [player]), ui.el("strong", {}, [record.label || "Unclassified"]),
+        ui.el("span", {}, [player]), ui.el("span", {}, [cue(record.label), record.label === "Serve" ? ui.el("small", { style: { display: "block" } }, [[record.original.serveType, record.original.servePlacement].filter(Boolean).join(" · ")]) : null]),
         ui.el("span", { className: "bv-saved-time" }, [clock]), item.reason ? ui.el("small", {}, [item.reason]) : null
       ]);
     }));
     var panel = rallyId == null ? list : ui.el("tr", {}, [ui.el("td", { colspan: 6 }, [list])]);
-    panel.setAttribute("id", id);
-    disclosures.set(key, { button: button, panel: panel });
+    var button = disclosureButton(key, id, rallyId == null ? title : count, panel, title);
     return { button: button, panel: panel };
   }
   function reviewedBlock(model, records) {
@@ -231,22 +282,26 @@
     if (model.rows.length) {
       var actions = { approve: "Approved", correction: "Corrected", addition: "Added" };
       var labels = ["Rally", "Start", "End", "Duration", "Review"];
-      var breakdown = records.length ? groupLabels(model.rows, records) : null;
-      if (breakdown) labels.push("Manual labels");
+      var breakdown = window.BVAnalysis.groupLabels(model.rows, records);
+      details.push(patterns(breakdown.groups));
+      if (records.length) labels.push("Manual labels");
       var body = [];
       model.rows.forEach(function (row, i) {
         var cells = [row.rally_id, time(row.start_sec), time(row.end_sec), seconds(row.duration) + " s", actions[row.action]];
-        var items = breakdown && breakdown.groups[i].items;
+        var items = breakdown.groups[i].items;
         var disclosure = items && items.length ? labelDisclosure(items, row.rally_id) : null;
-        if (breakdown) cells.push(disclosure ? disclosure.button : "None");
+        if (records.length) cells.push(disclosure ? disclosure.button : "None");
         body.push(ui.el("tr", {}, cells.map(function (cell, index) { return ui.el("td", { "data-label": labels[index] }, [cell]); })));
+        var tr = body[body.length - 1];
+        tr.setAttribute("tabindex", "-1");
+        linkedRows.set(row.rally_id, tr);
         if (disclosure) body.push(disclosure.panel);
       });
       details.push(ui.el("table", { "aria-label": "Reviewed rallies" }, [
         ui.el("thead", {}, [ui.el("tr", {}, labels.map(function (label) { return ui.el("th", { scope: "col" }, [label]); }))]),
         ui.el("tbody", {}, body)
       ]));
-      if (breakdown && breakdown.apart.length) {
+      if (breakdown.apart.length) {
         var apart = labelDisclosure(breakdown.apart, null);
         details.push(apart.button, apart.panel);
       }
@@ -395,7 +450,9 @@
   var reviewSnapshot;
   function render() {
     var manualSummary = manualDatasetSummary();
-    var focusKey;
+    var focusKey, patternFocus;
+    patternControls.forEach(function (button, key) { if (button === document.activeElement) patternFocus = key; });
+    if (!review || !review.rows.length) { selectedSide = selectedReturn = ""; patternPage = 0; }
     disclosures.forEach(function (entry, key) { if (entry.button === document.activeElement) focusKey = key; });
     var result = runtimeResult();
     var diagnostic = fixtureRuntime();
@@ -434,7 +491,9 @@
     var landingMap = block("Fixture/demo landing probe (not manual statistics)", located + " of " + visibleLandings.length + " shots located · " + (visibleLandings.length - located) + " unknown", map);
     var before = [header, runtimeNotice, manualDatasetBlock(manualSummary)];
     var after = [overview, mixes, topRallies, landingMap];
-    var snapshot = review && JSON.stringify([review, manualSummary.records]);
+    // A confirmation can change without altering a single label or rally.
+    var snapshot = review && JSON.stringify([review, manualSummary.records,
+      review.rows.length && (storedState.openingsByVideo || {})[openingKey]]);
     if (snapshot && snapshot === reviewSnapshot) {
       // A detached button loses an in-progress pointer or Space press, even
       // if the replacement regains focus before release.
@@ -443,11 +502,13 @@
       });
       return;
     }
+    patternControls.clear(); linkedRows.clear();
     reviewSnapshot = snapshot;
     disclosures.clear();
     summaryRoot = ui.el("div", { className: "bv-summary-inner" }, before.concat(reviewedBlock(review, manualSummary.records), after));
     app.replaceChildren(summaryRoot);
     syncDisclosures();
+    if (patternControls.has(patternFocus)) patternControls.get(patternFocus).focus({ preventScroll: true });
     if (disclosures.has(focusKey)) disclosures.get(focusKey).button.focus({ preventScroll: true });
   }
   function readStorage(onCurrent) {
