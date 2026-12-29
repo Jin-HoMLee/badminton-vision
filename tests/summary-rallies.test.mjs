@@ -25,6 +25,7 @@ class Element {
   replaceChild(node, previous) { this.children.splice(this.children.indexOf(previous), 1, node); }
   replaceChildren(...children) { this.children = children; }
   setAttribute(name, value) { this[name] = value; }
+  getAttribute(name) { return this[name] ?? null; }
   addEventListener(name, fn) { this[name] = fn; }
   get text() { return this.children.map(child => child.text).join(""); }
   get nodes() { return [this, ...this.children.flatMap(child => child.nodes || [])]; }
@@ -253,7 +254,7 @@ function manualPage(state) {
   page.storage.bvRuntimeStatus = null;
   page.refresh();
   const reviewed = () => page.app.nodes.find(node => node.className === "bv-reviewed");
-  const controls = () => reviewed()?.nodes.filter(node => node.tag === "button") || [];
+  const controls = () => reviewed()?.nodes.filter(node => node.tag === "button" && node["aria-controls"]) || [];
   const open = index => {
     if (controls()[index]["aria-expanded"] !== "true") controls()[index].click();
     assert.deepEqual(controls().map(node => node["aria-expanded"]), controls().map((_, i) => String(i === index)));
@@ -472,4 +473,123 @@ test("malformed runtime strokes cannot prevent opt-out or hide valid shot rows",
   const rows = (await page.csv("Shots")).trim().split("\n").slice(1);
   assert.equal(rows.length, 8);
   assert.match(rows[2], /,runtime,1193,1193.4,Drop/);
+});
+
+// First-three review: the checked opening is a separate assertion, not a result of saving labels.
+test("only an exact confirmed opening counts, including on confirmation-only refresh", () => {
+  const { state, doc, labels } = comparison();
+  const page = manualPage(state);
+  const api = page.analysis;
+  const key = state.videoKey;
+  const rows = page.model(state, key).rows;
+  const openings = () => api.groupLabels(rows, api.normalizeManualLabels(state, { videoKey: key })).groups
+    .map(group => api.opening(group, key, state.openingsByVideo?.[key]));
+  assert.match(page.app.text, /0 of 1 openings confirmed/);
+  assert.match(openings()[0].reason, /third shot/);
+  const id = doc.intervals[1].id;
+  const signature = openings()[1].signature;
+  state.openingsByVideo = { [key]: { [id]: signature } };
+  page.refresh();
+  assert.match(page.app.text, /1 of 1 openings confirmed/);
+  assert.ok(page.button("Lift1"));
+  const serve = labels[3];
+  for (const change of [{ serveType: "High" }, { servePlacement: "Outside" }, { eventId: "replacement" },
+    { startSec: 1196.6 }, { endSec: 1197 }, { player: "B" }, { shot: "Clear" }]) {
+    labels[3] = { ...serve, ...change };
+    assert.equal(Boolean(openings()[1].confirmed), false);
+  }
+  labels[3] = serve;
+  labels.push({ ...labels[5], eventId: "fourth", startSec: 1198.1201 });
+  assert.match(openings()[1].reason, /share a time/);
+  labels.at(-1).startSec = 1200;
+  assert.equal(openings()[1].confirmed, true);
+  for (const [player, shot] of [["A", "Lift"], ["B1", "Lift"], [null, "Lift"], ["B", "Serve"], ["B", "Unknown"]]) {
+    Object.assign(labels[4], { player, shot });
+    assert.equal(openings()[1].signature, undefined);
+  }
+  Object.assign(labels[4], { player: "Player B", shot: "Lift" });
+  assert.equal(openings()[1].confirmed, true);
+  delete state.openingsByVideo[key][id];
+  page.refresh();
+  assert.equal(page.button("Lift1"), undefined);
+});
+
+// Approved Game to 21 example: filtering the return does not change the serving-side denominator.
+test("twelve lifts out of 21 lead to nine smashes and three drops, with a wrapping pager", () => {
+  const { state, doc, labels } = comparison();
+  const key = state.videoKey;
+  labels.length = 0;
+  const template = doc.intervals[0];
+  doc.source.reviewWindow = { startSec: 0, endSec: 300 };
+  doc.intervals = Array.from({ length: 21 }, (_, i) => {
+    const start = 10 * i;
+    const response = i < 12 ? "Lift" : i < 17 ? "Net Shot" : i < 20 ? "Push" : "Drive";
+    ["Serve", response, i < 9 ? "Smash" : "Drop"].forEach((shot, j) => labels.push({
+      eventId: `r${i}-${j}`, source: "manual", shot, player: j === 1 ? "B" : "A", startSec: start + j
+    }));
+    return { ...template, id: `r${i}`, action: "approve", original: { start, end: start + 7 }, corrected: null };
+  });
+  const page = manualPage(state);
+  const api = page.analysis;
+  const groups = api.groupLabels(page.model(state, key).rows, api.normalizeManualLabels(state, { videoKey: key })).groups;
+  assert.equal(groups.length, 21);
+  state.openingsByVideo = { [key]: Object.fromEntries(groups.map(group => [group.id, api.opening(group, key).signature])) };
+  page.refresh();
+  page.button("Lift12").click();
+  assert.match(page.app.text, /Pattern 1 of 2.*Smash9 of 21/);
+  page.button("Next").click();
+  assert.match(page.app.text, /Pattern 2 of 2.*Drop3 of 21/);
+  page.button("Next").click();
+  assert.match(page.app.text, /Pattern 1 of 2/);
+  page.button("Lift12").click();
+  assert.match(page.app.text, /Pattern 1 of 5/);
+});
+
+// The approved CSV example preserves a quick reply only when both hitters are unambiguous.
+test("350 ms drives survive either import order, without weakening duplicate checks", () => {
+  const { normalizeImportedShots: load } = summary().analysis;
+  const first = { eventId: "return", player: "B2", startSec: 10.6, shot: "Drive" };
+  const reply = { eventId: "reply", player: "A2", startSec: 10.95, shot: "Drive" };
+  for (const pair of [[first, reply], [reply, first]]) {
+    const result = load(pair);
+    assert.equal(result.imported, 2);
+    assert.equal(load(pair, { existing: result.records }).imported, 0);
+    assert.equal(load([pair[1]], { existing: [pair[0]] }).imported, 1);
+  }
+  for (const change of [{ player: "Player B2" }, { player: "A" }, { player: "Unknown" }, { player: null }, { eventId: "return" }]) {
+    assert.equal(load([first, { ...reply, ...change }]).skipped, 1);
+  }
+  assert.equal(load([first, { ...reply, player: "B2", startSec: 11.1 }]).imported, 2);
+});
+
+// A server and partner can play the same stroke. The approved doubles comparison keeps them separate.
+test("doubles patterns distinguish partner replies and every marked or unspecified serve detail", () => {
+  const { state, labels } = comparison();
+  const page = manualPage(state);
+  const api = page.analysis;
+  const key = state.videoKey;
+  const rows = page.model(state, key).rows;
+  labels.splice(0, labels.length, ...["Serve", "Net Shot", "Lift"].map((shot, i) => ({
+    eventId: `d${i}`, startSec: 1177 + i, shot, player: ["A1", "B2", "A2"][i], source: "manual"
+  })));
+  const entries = [];
+  for (const serveType of [null, "Short", "Flick", "High"]) {
+    for (const servePlacement of [null, "To the T", "Middle", "Across", "Outside"]) {
+      Object.assign(labels[0], { serveType, servePlacement });
+      for (const player of ["A2", "A1"]) {
+        labels[2].player = player;
+        const group = api.groupLabels(rows, api.normalizeManualLabels(state, { videoKey: key })).groups[0];
+        const signature = api.opening(group, key).signature;
+        assert.ok(signature);
+        const checked = { [group.id]: signature };
+        assert.equal(api.opening({ ...group, end: group.end - 1 }, key, checked).confirmed, false);
+        assert.equal(api.opening(group, "youtube:another-game", checked).confirmed, false);
+        entries.push(api.opening(group, key, checked));
+      }
+    }
+  }
+  const [side] = api.compareOpenings(entries).sides;
+  assert.equal(side.patterns.length, 40);
+  assert.equal(side.returns.length, 1);
+  assert.equal(side.total, 40);
 });

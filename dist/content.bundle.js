@@ -3310,6 +3310,110 @@
       return String(minutes).padStart(2, "0") + ":" + remaining.toFixed(3).padStart(6, "0");
     }
 
+    var shotFamilies = ["Serve", "Clear", "Drop", "Smash", "Half Smash", "Lift", "Net Shot", "Net Kill", "Push", "Drive", "Block"];
+    var serveOptions = { serveType: ["Short", "Flick", "High"], servePlacement: ["To the T", "Middle", "Across", "Outside"] };
+    function hitter(record) {
+      var ids = [record.player, record.playerId, record.player_id].filter(function (id) { return id != null && String(id).trim(); }).map(function (id) {
+        var match = /^(?:player\s+)?([ab][12]?)$/i.exec(String(id).trim());
+        return match ? match[1].toUpperCase() : "";
+      });
+      return ids.length && ids.every(function (id) { return id === ids[0]; }) ? ids[0] : "";
+    }
+    function opening(group, videoKey, confirmations) {
+      var all = group.items.map(function (item) { return item.record; });
+      var shots = all.slice(0, 3).map(function (record) {
+        var raw = record.original;
+        return { id: record.eventId, start: record.startSec, end: record.endSec, player: hitter(raw), shot: record.label,
+          type: record.label === "Serve" ? raw.serveType || null : null, placement: record.label === "Serve" ? raw.servePlacement || null : null };
+      });
+      var server = shots[0] && shots[0].shot === "Serve" && shots[0].player;
+      var result = { group: group, shots: shots, side: server ? server[0] : "", format: server ? server.length === 1 ? "Singles" : "Doubles" : "" };
+      if (!shots.length || shots[0].shot !== "Serve") result.reason = "Mark the serve first";
+      else if (shots.some(function (s, i) { return all[i + 1] && Math.round(s.start * 1000) === Math.round(all[i + 1].startSec * 1000); })) {
+        if (all[1] && Math.round(shots[0].start * 1000) === Math.round(all[1].startSec * 1000)) result.side = result.format = "";
+        result.reason = "Two shots share a time";
+      } else if (shots.length < 3) result.reason = "Mark the " + (shots.length === 1 ? "return and third shot" : "third shot");
+      else if (shots.slice(1).some(function (s) { return s.shot === "Serve"; })) result.reason = "More than one serve";
+      else if (shots.some(function (s) { return !s.id || !shotFamilies.includes(s.shot); })) result.reason = "Check the shot labels";
+      else if (shots.some(function (s) { return !s.player; })) result.reason = "Choose who played each shot";
+      else if (shots.some(function (s) { return s.player.length !== server.length; })) result.reason = "Mixed singles and doubles";
+      else if (shots[1].player[0] === server[0] || shots[2].player[0] !== server[0]) result.reason = "Check the sides on the return and third shot";
+      else if ((shots[0].type && !serveOptions.serveType.includes(shots[0].type)) || (shots[0].placement && !serveOptions.servePlacement.includes(shots[0].placement))) result.reason = "Check the serve details";
+      else {
+        result.signature = JSON.stringify([videoKey, group.id, group.start, group.end, shots]);
+        result.confirmed = Boolean(confirmations && confirmations[group.id] === result.signature);
+        if (!result.confirmed) result.reason = "Not confirmed";
+      }
+      return result;
+    }
+
+    function compareOpenings(openings) {
+      var sides = new Map(), unassigned = [];
+      openings.forEach(function (entry) {
+        if (!entry.side) { unassigned.push(entry); return; }
+        var key = entry.format + " · " + entry.side + " serves";
+        if (!sides.has(key)) sides.set(key, { key: key, side: entry.side, total: 0, patterns: [], returns: [], excluded: [] });
+        var side = sides.get(key);
+        if (!entry.confirmed) { side.excluded.push(entry); return; }
+        side.total++;
+        var pattern = JSON.stringify(entry.shots.map(function (s) { return [s.player, s.shot, s.type, s.placement]; }));
+        [ [side.patterns, pattern], [side.returns, entry.shots[1].shot] ].forEach(function (pair) {
+          var bucket = pair[0].find(function (b) { return b.key === pair[1]; });
+          if (!bucket) { bucket = { key: pair[1], entries: [] }; pair[0].push(bucket); }
+          bucket.entries.push(entry);
+        });
+      });
+      // Stable sort keeps the earliest reviewed start first when counts tie.
+      function frequency(a, b) { return b.entries.length - a.entries.length; }
+      sides.forEach(function (side) { side.patterns.sort(frequency); side.returns.sort(frequency); });
+      return { sides: Array.from(sides.values()).sort(function (a, b) { return a.side.localeCompare(b.side); }), unassigned: unassigned };
+    }
+    function videoScope(key) {
+      function matchesKey(value) {
+        if (value == null || value === "") return true;
+        if (typeof value === "object") return matchesKey(value.key) && matchesKey(value.id) && matchesKey(value.videoKey);
+        if (/^https?:/i.test(value)) return matchesUrl(value);
+        return value === key || "youtube:" + value === key;
+      }
+      function matchesUrl(value) {
+        if (value == null || value === "") return true;
+        if (typeof value === "object") return matchesUrl(value.url) && matchesUrl(value.href);
+        return root.BVState.videoKeyForUrl(value) === key;
+      }
+      function inScope(value) {
+        return [value.videoKey, value.video_key, value.videoId, value.video_id].every(matchesKey) &&
+          [value.videoUrl, value.video_url, value.url].every(matchesUrl) &&
+          [value.video, value.videoInfo, value.video_info].every(function (video) {
+            return !video || typeof video !== "object" || (matchesKey(video) && matchesUrl(video) && inScope(video));
+          });
+      }
+      return inScope;
+    }
+    function groupLabels(rows, records) {
+      var groups = rows.map(function (row) {
+        return { id: row.rally_id, start: Math.round(row.start_sec * 1000), end: Math.round(row.end_sec * 1000), items: [] };
+      });
+      var apart = [];
+      function start(record) { return record.startSec == null || record.invalidStart ? Infinity : Math.round(record.startSec * 1000); }
+      var index = 0;
+      records.slice().sort(function (a, b) { return start(a) - start(b); }).forEach(function (record) {
+        var ms = start(record);
+        var end = record.endSec == null ? null : Math.round(record.endSec * 1000);
+        // Reviewed rows are chronological and non-overlapping. A shared endpoint
+        // belongs to the later row, but a segment can finish on the earlier end.
+        while (index < groups.length && groups[index].end <= ms) index++;
+        var group = groups[index];
+        var reason = "";
+        if (record.invalidStart) reason = "Invalid start time";
+        else if (record.startSec == null) reason = "Missing start time";
+        else if (record.invalidEnd || (end != null && end < ms)) reason = "Invalid end time";
+        else if (!group || ms < group.start) reason = "Outside the reviewed rallies";
+        else if (end != null && end > group.end) reason = "Ends after " + group.id;
+        (reason ? apart : group.items).push({ record: record, reason: reason });
+      });
+      return { groups: groups, apart: apart };
+    }
+
     function importedRowDuplicate(record, existing, seenIds, seenWindows, windowSeconds) {
       var id = record && record.eventId;
       if (id != null) {
@@ -3320,6 +3424,8 @@
         var start = Number(record.startSec);
         var shot = String(record.shot || "").toLowerCase();
         function near(item) {
+          var player = hitter(record), other = item && hitter(item);
+          if (other && player && player !== other && player.length === other.length && textValue(item.eventId) && String(item.eventId) !== id) return false;
           return item && item.startSec != null && Math.abs(Number(item.startSec) - start) < windowSeconds && String(item.shot || "").toLowerCase() === shot;
         }
         if (seenWindows.some(near)) return true;
@@ -3375,13 +3481,15 @@
         });
         if (importedRowDuplicate(record, existing, seenIds, seenWindows, windowSeconds)) { skipped += 1; return; }
         seenIds[record.eventId] = true;
-        if (record.startSec != null) seenWindows.push({ startSec: record.startSec, shot: record.shot });
+        if (record.startSec != null) seenWindows.push(record);
         records.push(record);
       });
       return { records: records, imported: records.length, skipped: skipped, invalid: invalid };
     }
 
     root.BVAnalysis = {
+      families: shotFamilies, serveOptions: serveOptions, hitter: hitter, videoScope: videoScope,
+      groupLabels: groupLabels, opening: opening, compareOpenings: compareOpenings,
       shotFields: SHOT_FIELDS,
       manualShotFields: SHOT_FIELDS.concat(["player", "provenance"]),
       manualDimensions: MANUAL_DIMENSIONS.map(function (dimension) { return dimension.label; }),
@@ -6642,7 +6750,7 @@
           if (value.source === "manual") {
             // A human correction does not inherit an automatic confidence just
             // because it replaces an automatic/fixture row in the feed.
-            ["confidence", "classification_confidence", "geometry_confidence"].forEach(function (field) {
+            ["serveType", "servePlacement", "confidence", "classification_confidence", "geometry_confidence"].forEach(function (field) {
               if (!Object.prototype.hasOwnProperty.call(value, field)) delete merged[positions[id]][field];
             });
           }
@@ -6660,7 +6768,7 @@
         var incoming = clone(record);
         next[index] = Object.assign({}, next[index], incoming);
         if (incoming && incoming.source === "manual") {
-          ["confidence", "classification_confidence", "geometry_confidence"].forEach(function (field) {
+          ["serveType", "servePlacement", "confidence", "classification_confidence", "geometry_confidence"].forEach(function (field) {
             if (!Object.prototype.hasOwnProperty.call(incoming, field)) delete next[index][field];
           });
         }
@@ -9050,7 +9158,13 @@
       var sourceTone = stroke.status === "corrected" ? "info" : stroke.status === "unclassified" ? "unknown" : "in";
       var sourceLabel = stroke.fixtureRow ? "fixture" : stroke.source === "manual" ? "manual" : stroke.source === "auto" ? "suggestion" : stroke.status;
       if (stroke.fixtureRow) sourceTone = "neutral";
-      var row = el("div", { className: "bv-feed-row" + (stroke.selected ? " selected" : "") + (stroke.source === "manual" && !stroke.fixtureRow ? " manual" : ""), role: onClick ? "button" : null, tabindex: onClick ? "0" : null, "data-bso-event-id": stroke.eventId, "data-bso-label-source": stroke.fixtureRow ? "fixture" : stroke.source || "unknown", onClick: onClick }, [el("span", { className: "bv-feed-seq" }, [stroke.sequence]), el("span", { className: "bv-feed-player " + (stroke.player === "B" || stroke.playerId === "B" ? "b" : "") }), el("span", { className: "bv-feed-copy" }, [el("span", { className: "bv-feed-shot" + (unknown ? " unknown" : "") }, [unknown ? "unclassified" : stroke.shot]), el("span", { className: "bv-feed-time" }, [stroke.time || "—"]) ]), el("span", { className: "bv-feed-meta" }, [stroke.confidence !== undefined && stroke.confidence !== null ? confidence(stroke.confidence, { showValue: false }) : null, badge(sourceLabel, sourceTone)] )]);
+      var row = el("div", { className: "bv-feed-row" + (stroke.selected ? " selected" : "") + (stroke.source === "manual" && !stroke.fixtureRow ? " manual" : ""), role: onClick ? "button" : null, tabindex: onClick ? "0" : null, "data-bso-event-id": stroke.eventId, "data-bso-label-source": stroke.fixtureRow ? "fixture" : stroke.source || "unknown", onClick: onClick }, [el("span", { className: "bv-feed-seq" }, [stroke.sequence]), el("span", { className: "bv-feed-player " + (/^B[12]?$/i.test(stroke.playerId || stroke.player) ? "b" : "") }), el("span", { className: "bv-feed-copy" }, [el("span", { className: "bv-feed-shot" + (unknown ? " unknown" : "") }, [unknown ? "unclassified" : stroke.shot]), el("span", { className: "bv-feed-time" }, [stroke.time || "—"]) ]), el("span", { className: "bv-feed-meta" }, [stroke.confidence !== undefined && stroke.confidence !== null ? confidence(stroke.confidence, { showValue: false }) : null, badge(sourceLabel, sourceTone)] )]);
+      if (stroke.source === "manual") {
+        var copy = row.querySelector(".bv-feed-copy");
+        var details = stroke.shot === "Serve" && [stroke.serveType, stroke.servePlacement].filter(Boolean).join(" · ");
+        if (details) copy.appendChild(el("small", { className: "bv-serve-details" }, [details]));
+        copy.appendChild(el("small", {}, [stroke.playerId || stroke.player || "Unknown"]));
+      }
       if (onClick) row.addEventListener("keydown", function (event) { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onClick(event); } });
       return row;
     }
@@ -9347,7 +9461,9 @@
         shot: record && (record.shot || record.label) || null,
         start: start == null ? "" : formatMediaTime(start),
         end: end == null ? "" : formatMediaTime(end),
-        playerId: record && (record.playerId != null ? record.playerId : record.player) || null,
+        playerId: record && (record.playerId != null ? record.playerId : record.player || record.player_id) || null,
+        serveType: record && record.shot === "Serve" ? record.serveType : null,
+        servePlacement: record && record.shot === "Serve" ? record.servePlacement : null,
         axes: {}
       };
       var dimensionFields = {
@@ -9435,6 +9551,7 @@
         state.videoKey = key;
         if (!state.videoUrl && window.location && /^https?:/.test(window.location.href)) state.videoUrl = window.location.href;
       }
+      pruneOpenings(key);
       if (!hasChrome()) return true;
       try {
         if (chrome.storage && chrome.storage.local) {
@@ -10194,6 +10311,8 @@
       strokes = [];
       suggestion = null;
       draft = newDraft();
+      firstThree = rightsOpen = dimensionsOpen = false;
+      openingId = null; manualFormat = "Singles";
       importResult = null;
       rallyDocument = rallyApi && window.BVState.rallyReviewForVideo ? window.BVState.rallyReviewForVideo(state, activeVideoKey) : null;
       rallySelectedId = null;
@@ -11693,6 +11812,8 @@
         return;
       }
       clearRallyGesture(true);
+      // A replacement review can reuse both the ids and the bounds of the old one.
+      if (state.openingsByVideo) state.openingsByVideo = Object.assign({}, state.openingsByVideo, { [currentIdentity.videoKey]: {} });
       rallySelectedId = parsed.document.intervals.length ? parsed.document.intervals[0].id : null;
       rallyTimelineZoom = 1;
       rallyTimelineScroll = 0;
@@ -12540,7 +12661,17 @@
       record.updatedAt = new Date().toISOString();
       state = window.BVState.reduceExtensionState(state, { type: "SET_SOURCE_PROVENANCE", videoKey: key, record: record });
       persist();
-      render();
+      // Keep the focused field and the next click alive when a change fires on blur.
+      var section = root.querySelector("[data-bso-source-provenance]");
+      if (section) {
+        var refreshed = sourceProvenanceSection();
+        ["data-bso-source-gate", "data-bso-source-split"].forEach(function (name) {
+          var current = section.querySelector("[" + name + "]");
+          var next = refreshed.querySelector("[" + name + "]");
+          current.setAttribute(name, next.getAttribute(name));
+          current.replaceChildren.apply(current, Array.from(next.childNodes || next.children));
+        });
+      }
     }
     function exportDatasetJson() {
       if (!provenanceApi) return;
@@ -12691,7 +12822,8 @@
       panel.setAttribute("data-bso-media-time", state.time || "");
       return true;
     }
-    function syncManualDraft() {
+    function syncManualDraft(focus) {
+      draft.dirty = true;
       if (!state.labeling || !root || typeof root.querySelector !== "function") return false;
       var panel = root.querySelector(".bv-label-panel");
       if (!panel) return false;
@@ -12708,7 +12840,7 @@
         if (shortcut) shortcut.className = "bv-kbd" + (selected ? " accent" : "");
       });
       panel.querySelectorAll("[data-bso-player-id]").forEach(function (button) {
-        button.setAttribute("aria-checked", String(button.getAttribute("data-bso-player-id") === (draft.playerId || "")));
+        button.setAttribute("aria-checked", String(button.getAttribute("data-bso-player-id") === window.BVAnalysis.hitter({ player: draft.playerId })));
       });
       panel.querySelectorAll("[data-bso-axis]").forEach(function (axis) {
         var value = draft.axes[axis.getAttribute("data-bso-axis")];
@@ -12718,6 +12850,7 @@
           button.setAttribute("aria-pressed", String(selected));
         });
       });
+      syncPicker(panel, focus);
       var save = panel.querySelector("[data-bso-label-save]");
       if (save) {
         var actionLabel = editingEventId ? "Save correction" : draft.shot ? "Save label" : activeSuggestion ? "Accept suggestion" : "Save label";
@@ -12763,7 +12896,7 @@
         provenanceInput("Match / split key", record.split.unitKey, { "data-bso-source-split-key": "true" }, function (value) { updateSourceProvenance(["split", "unitKey"], value); }),
         ui.el("label", { className: "bv-provenance-field checkbox" }, [ui.el("span", {}, ["Media included in package"]), ui.el("input", { type: "checkbox", checked: record.media.mediaIncluded, "data-bso-source-media-included": "true", onChange: function (event) { updateSourceProvenance(["media", "mediaIncluded"], Boolean(event.target.checked)); } })])
       ]);
-      return ui.el("details", { className: "bv-provenance", open: true, "data-bso-source-provenance": "true" }, [
+      return ui.el("details", { className: "bv-provenance", open: rightsOpen, onToggle: function (event) { rightsOpen = event.target.open; }, "data-bso-source-provenance": "true" }, [
         ui.el("summary", {}, ["Source rights & provenance"]),
         ui.el("p", { className: "bv-helper" }, ["Record facts only. A public URL is not a rights grant. Consent evidence should be a release ID or private reference, not the private release itself."]),
         fields,
@@ -12771,7 +12904,186 @@
         ui.el("p", { className: "bv-helper", role: "status", "data-bso-source-gate": gate.shareable ? "shareable" : "blocked" }, [gate.shareable ? ui.badge("shareable source", "in") : ui.badge("not shareable", "warn"), " ", gate.shareable ? "Rights, consent, and licenses pass the source gate. Training is still not authorized." : gate.reasons.join("; ")])
       ]);
     }
+    var manualFormat = "Singles", firstThree = false, openingId = null, fileMenu = null;
+    var rightsOpen = false, dimensionsOpen = false;
+    function manualOpenings() {
+      if (!rallyLabelerEnabled()) return [];
+      var key = activeVideoKey, api = window.BVAnalysis;
+      var saved = window.BVState.rallyReviewForVideo(state, key);
+      if (!saved) return [];
+      var doc;
+      try { doc = rallyApi.normalizeDocument(saved); } catch (_) { return []; }
+      if (doc.source.videoKey !== key || (doc.source.videoUrl && window.BVState.videoKeyForUrl(doc.source.videoUrl) !== key)) return [];
+      var status = rallyApi.completion(doc);
+      if (status.overlaps.length || status.contradictions.length) return [];
+      var rows = [];
+      doc.intervals.forEach(function (item) {
+        var bounds = rallyApi.effectiveBounds(item);
+        if (bounds && item.action !== "unresolved" && rallyApi.completeMetadata(item)) rows.push({ rally_id: item.id, start_sec: bounds.startSec, end_sec: bounds.endSec });
+      });
+      var records = api.normalizeManualLabels(state, { videoKey: key, manualScope: api.videoScope(key), fixtureRows: data.strokes });
+      var confirmations = (state.openingsByVideo || {})[key];
+      return api.groupLabels(rows, records).groups.map(function (group) { return api.opening(group, key, confirmations); });
+    }
+    function pruneOpenings(key) {
+      if (!state.openingsByVideo || !state.openingsByVideo[key]) return;
+      // Undo restores labels or bounds, never the assertion about consecutive contacts.
+      var valid = manualOpenings().filter(function (entry) { return entry.confirmed; });
+      state.openingsByVideo = Object.assign({}, state.openingsByVideo, { [key]: Object.fromEntries(valid.map(function (entry) { return [entry.group.id, entry.signature]; })) });
+    }
+    function toggleOpening(entry) {
+      var current = manualOpenings().find(function (item) { return item.group.id === entry.group.id; });
+      if (!current || !current.signature || current.signature !== entry.signature || current.confirmed !== entry.confirmed || draft.dirty) return;
+      var map = state.openingsByVideo || {};
+      var next = Object.assign(Object.create(null), map[activeVideoKey]);
+      if (current.confirmed) delete next[current.group.id];
+      else next[current.group.id] = current.signature;
+      state.openingsByVideo = Object.assign({}, map, { [activeVideoKey]: next });
+      persist(); render();
+    }
+    function chooseFamily(shot, focus) {
+      draft.shot = shot;
+      if (shot !== "Serve") draft.serveType = draft.servePlacement = null;
+      draft.step = shot === "Serve" ? "serveType" : "shot";
+      syncManualDraft(focus !== false);
+    }
+    function picker(activeSuggestion) {
+      var options = window.BVAnalysis.serveOptions;
+      var fields = ["shot", "serveType", "servePlacement"];
+      var header = ui.el("div", { className: "bv-picker-path" }, fields.map(function (field, i) {
+        return ui.el("button", { type: "button", "data-step": field, onClick: function () { draft.step = field; syncPicker(root.querySelector(".bv-label-panel"), true); } }, [
+          ["Shot family", "Type", "Placement"][i], ui.el("strong", { "data-choice": field })
+        ]);
+      }));
+      var grid = ui.shotPicker(draft.shot, activeSuggestion && activeSuggestion.shot, chooseFamily);
+      grid.setAttribute("data-grid", "shot");
+      return ui.el("div", {}, [header, grid].concat(fields.slice(1).map(function (field) {
+        return ui.el("div", { className: "bv-shot-picker", "data-grid": field }, options[field].map(function (value, i) {
+          return ui.el("button", { type: "button", className: "bv-shot", "data-detail": value,
+            title: field === "servePlacement" ? ["Along the centre line", "Halfway across the receiving half-court", "Angled out", "Towards the sideline"][i] : null,
+            onClick: function () {
+              draft[field] = draft[field] === value ? null : value;
+              draft.step = field === "serveType" ? "servePlacement" : "shot";
+              syncManualDraft(true);
+            } }, [value]);
+        }));
+      })));
+    }
+    function syncPicker(panel, focus) {
+      var step = draft.step || "shot";
+      panel.querySelectorAll("[data-step]").forEach(function (button) {
+        var field = button.getAttribute("data-step");
+        button.hidden = field !== "shot" && draft.shot !== "Serve";
+        button.setAttribute("aria-pressed", String(step === field));
+        button.querySelector("strong").textContent = draft[field] || "—";
+      });
+      panel.querySelectorAll("[data-grid]").forEach(function (grid) {
+        grid.hidden = grid.getAttribute("data-grid") !== step;
+        grid.querySelectorAll("[data-detail]").forEach(function (button) {
+          var selected = button.getAttribute("data-detail") === draft[grid.getAttribute("data-grid")];
+          button.className = "bv-shot" + (selected ? " selected" : "");
+          button.setAttribute("aria-pressed", String(selected));
+        });
+        if (!grid.hidden && focus) (grid.querySelector(".selected") || grid.querySelector("button")).focus();
+      });
+      var pending = panel.querySelector("[data-pending]");
+      if (pending) pending.textContent = [draft.shot || "New shot", draft.serveType, draft.servePlacement, draft.playerId || "Unknown"].filter(Boolean).join(" · ");
+      var prompt = panel.querySelector("[data-hitter]");
+      if (prompt) prompt.textContent = draft.shot === "Serve" ? "Who served?" : "Who played it?";
+      var confirm = panel.querySelector("[data-confirm]");
+      if (confirm) confirm.disabled = Boolean(draft.dirty);
+    }
+    function fileActions(name, csv, json) {
+      var menu = ui.el("div", { className: "bv-file-menu", role: "menu", "aria-label": name });
+      menu.hidden = true;
+      var trigger = ui.button(name, { size: "sm", variant: "ghost", iconRight: "chevron-down", onClick: function () {
+        var opening = menu.hidden;
+        if (fileMenu) fileMenu.close(false);
+        if (opening) {
+          fileMenu = { close: close, box: box };
+          menu.hidden = false; trigger.setAttribute("aria-expanded", "true"); choices[0].focus();
+        }
+      } });
+      trigger.setAttribute("aria-haspopup", "menu"); trigger.setAttribute("aria-expanded", "false");
+      function close(refocus) {
+        menu.hidden = true; trigger.setAttribute("aria-expanded", "false"); fileMenu = null;
+        if (refocus) trigger.focus();
+      }
+      var choices = [csv, json].map(function (handler, i) {
+        var button = ui.button(i ? "JSON" : "CSV", { size: "sm", onClick: function () { if (!menu.hidden) { close(true); handler(); } } });
+        button.setAttribute("role", "menuitem");
+        button.addEventListener("keydown", function (event) {
+          if (/^Arrow(Up|Down)$/.test(event.key)) { event.preventDefault(); choices[1 - i].focus(); }
+        });
+        menu.appendChild(button);
+        return button;
+      });
+      var box = ui.el("div", { className: "bv-files", "data-files": name }, [trigger, menu]);
+      return box;
+    }
+    function dismissFileMenu(event) {
+      if (fileMenu && !event.composedPath().includes(fileMenu.box)) fileMenu.close(event.type === "pointerdown");
+    }
+    function manualList(body) {
+      var openings = manualOpenings();
+      if (!openings.length) firstThree = false;
+      var entry = firstThree && (openings.find(function (item) { return item.group.id === openingId; }) || openings[0]);
+      var formats = ui.segmented(["Singles", "Doubles"], manualFormat, function (format) { manualFormat = format; render(); }, true);
+      body.appendChild(ui.el("div", { className: "bv-manual-tabs" }, [formats, openings.length ? ui.segmented(["All shots", "First 3 shots"], firstThree ? "First 3 shots" : "All shots", function (mode) {
+        firstThree = mode === "First 3 shots"; render();
+      }, true) : null]));
+      if (entry) {
+        openingId = entry.group.id;
+        var select = ui.el("select", { "aria-label": "Check rally", onChange: function (event) { openingId = event.target.value; render(); } }, openings.map(function (item) {
+          return ui.el("option", { value: item.group.id }, [rallyApi.formatSeconds(item.group.start / 1000) + " · " + item.group.id]);
+        }));
+        select.value = openingId;
+        body.appendChild(select);
+      }
+      var labels = entry ? entry.group.items.slice(0, 3).map(function (item) { return item.record.original; }) : state.manualLabels;
+      if (labels.length) {
+        var feed = ui.el("div", { className: "bv-feed" });
+        labels.forEach(function (label, i) {
+          var row = Object.assign({}, label, { sequence: entry ? i + 1 : label.sequence || i + 1, selected: editingEventId === label.eventId });
+          feed.appendChild(ui.strokeFeedItem(row, function () {
+            if (draft.dirty) { body.querySelector("[data-pending]").textContent = "Save or cancel your changes first"; return; }
+            openExistingLabel(label);
+          }));
+        });
+        body.appendChild(ui.el("div", { className: "bv-manual-saved", "aria-label": "Saved labels for this video" }, [feed]));
+      }
+      if (entry) {
+        var check = entry.signature && ui.button(entry.confirmed ? "Undo confirmation" : "Confirm first 3 shots", { size: "sm", disabled: Boolean(draft.dirty), onClick: function () { toggleOpening(entry); } });
+        if (check) check.setAttribute("data-confirm", "true");
+        body.appendChild(ui.el("div", { className: "bv-opening-check" }, [entry.confirmed ? "Confirmed" : check ? "No contact skipped between serve, return and third shot?" : entry.reason, check || null]));
+      }
+      return entry;
+    }
+    function playerPicker(entry) {
+      var ids = manualFormat === "Singles" ? ["A", "B"] : ["A1", "A2", "B1", "B2"];
+      var index = entry && editingEventId && entry.shots.findIndex(function (s) { return s.id === editingEventId; });
+      if (entry && index > 0) {
+        ids = ids.filter(function (id) { return entry.side && entry.format === manualFormat && (id[0] === entry.side) === (index === 2); });
+      }
+      var selected = window.BVAnalysis.hitter({ player: draft.playerId });
+      function choose(player) {
+        draft.playerId = window.BVAnalysis.hitter({ player: draft.playerId }) === player ? null : player;
+        var clearButton = root.querySelector("[data-clear-hitter]");
+        if (clearButton) clearButton.hidden = true;
+        draft.playerChanged = true;
+        syncManualDraft();
+      }
+      var controls = ids.length ? ui.segmented(ids, selected, choose, true, "data-bso-player-id") : ui.el("p", {}, ["Check the server and match format first."]);
+      if (!draft.playerId || ids.includes(selected)) return controls;
+      // A conflicting imported hitter must remain visible and clearable without
+      // becoming a legal choice for the return or the third shot.
+      var clear = ui.button("Clear " + draft.playerId, { size: "sm", onClick: function () { choose(null); } });
+      clear.setAttribute("data-clear-hitter", "true");
+      return ui.el("div", {}, [controls, clear]);
+    }
+
     function manualPanel() {
+      fileMenu = null;
       // Offline mode has no suggestion source. Fixture suggestions only enter
       // the correction path when the live overlay is explicitly enabled.
       var activeSuggestion = state.enabled ? suggestion : null;
@@ -12780,7 +13092,7 @@
       var canDelete = Boolean(editingEventId && labelForEvent(editingEventId));
       var saveButton = ui.button(saveActionLabel, { variant: "primary", size: "sm", disabled: !saveLabel, onClick: saveDraft });
       saveButton.setAttribute("data-bso-label-save", "true");
-      var panel = ui.panel("Manual labeling", { layoutId: "manual", icon: "pencil", mediaTime: state.time, className: "bv-label-panel bv-overlay-label", bodyStyle: { flex: "1" }, collapsed: panelCollapsed("manual"), onToggleCollapse: function (value) { togglePanelCollapsed("manual", value); }, actions: [ui.kbd("Esc"), ui.iconButton("x", "Close manual labeling", { size: "sm", onClick: closeLabeling })], footer: ui.el("div", { style: { display: "flex", alignItems: "center", gap: "var(--sp-4)", flexWrap: "wrap" } }, [ui.button("Export CSV", { variant: "ghost", size: "sm", icon: "download", onClick: exportCsv }), ui.button("Import CSV", { variant: "ghost", size: "sm", icon: "upload", onClick: importCsv }), ui.button("Export JSON", { variant: "ghost", size: "sm", icon: "download", onClick: exportDatasetJson }), ui.button("Import JSON", { variant: "ghost", size: "sm", icon: "upload", onClick: importDatasetJson }), state.lastEdit ? ui.button("Undo", { variant: "ghost", size: "sm", onClick: undoLastEdit }) : null, canDelete ? ui.button("Delete label", { variant: "danger", size: "sm", onClick: deleteExistingLabel }) : null, ui.el("span", { style: { marginLeft: "auto", display: "flex", gap: "var(--sp-3)" } }, [ui.button("Close", { variant: "ghost", size: "sm", onClick: closeLabeling }), saveButton])]) }, []);
+      var panel = ui.panel("Manual labeling", { layoutId: "manual", icon: "pencil", mediaTime: state.time, className: "bv-label-panel bv-overlay-label", bodyStyle: { flex: "1" }, collapsed: panelCollapsed("manual"), onToggleCollapse: function (value) { togglePanelCollapsed("manual", value); }, actions: [ui.kbd("Esc"), ui.iconButton("x", "Close manual labeling", { size: "sm", onClick: closeLabeling })] }, []);
       panel.tabIndex = 0;
       panel.setAttribute("data-bso-label-mode", editingEventId ? "edit" : "create");
       panel.setAttribute("data-bso-draft-state", saveLabel ? "dirty" : "ready");
@@ -12789,41 +13101,36 @@
       // A collapsed panel renders only its header bar; the form is rebuilt when
       // the panel is expanded again, so nothing is lost by skipping the body.
       if (body) {
-        body.appendChild(ui.callout("guide", "Manual / offline mode", "Playback is read-only. No court seed, inference model, or production CV evidence is required."));
-        body.appendChild(sourceProvenanceSection());
+        body.appendChild(ui.el("div", { className: "bv-helper" }, ["Manual / offline mode · Playback is read-only."]));
+        var entry = manualList(body);
+        body.appendChild(ui.el("div", { className: "bv-edit-bar" }, [ui.el("strong", { "data-pending": "true", role: "status" }), saveButton,
+          ui.button("Cancel", { variant: "ghost", size: "sm", onClick: function () {
+            if (!draft.dirty) editingEventId = null;
+            draft = newDraft(editingEventId && labelForEvent(editingEventId)); render();
+          } })]));
         body.appendChild(ui.el("div", { className: "bv-segment-window" }, [ui.el("span", { className: "bv-mono", "data-bso-label-window": "true" }, [(draft.start || "current timestamp") + " → " + (draft.end || "—")]), ui.el("span", { className: "bv-segment-controls" }, [ui.button("Start", { variant: "ghost", size: "sm", disabled: currentMediaTimestamp() == null, onClick: function () { if (currentMediaTimestamp() != null) draft.start = formatMediaTime(currentMediaTimestamp()); syncManualDraft(); } }), ui.button("End", { variant: "ghost", size: "sm", disabled: currentMediaTimestamp() == null, onClick: function () { if (currentMediaTimestamp() != null) draft.end = formatMediaTime(currentMediaTimestamp()); syncManualDraft(); } })]) ]));
         if (activeSuggestion) body.appendChild(ui.el("div", { className: "bv-manual-suggestion" }, [ui.badge("auto suggestion", "warn"), ui.el("span", { className: "bv-feed-shot" + (draft.shot ? " replaced" : "") }, [activeSuggestion.shot]), ui.confidence(activeSuggestion.confidence, { showWord: true }), ui.el("span", { style: { marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: "var(--sp-2)", font: "var(--type-ui-sm)", color: "var(--text-faint)" } }, ["accept", ui.kbd("↵", true)])]));
-        body.appendChild(ui.el("span", { className: "bv-field-label" }, ["Shot family"]));
-        body.appendChild(ui.shotPicker(draft.shot, activeSuggestion && activeSuggestion.shot, function (shot) { draft.shot = shot; syncManualDraft(); }));
-        body.appendChild(ui.el("span", { className: "bv-field-label" }, ["Player identity (optional)"]));
-        body.appendChild(ui.segmented([{ value: "", label: "Unknown" }, { value: "A", label: "Player A" }, { value: "B", label: "Player B" }], draft.playerId || "", function (player) { draft.playerId = player || null; syncManualDraft(); }, true, "data-bso-player-id"));
-        body.appendChild(ui.el("span", { className: "bv-field-label" }, ["Dimensions (optional)"]));
+        body.appendChild(picker(activeSuggestion));
+        body.appendChild(ui.el("span", { className: "bv-field-label", "data-hitter": "true" }));
+        body.appendChild(playerPicker(entry));
         var axisList = ui.el("div", { className: "bv-axis-list" });
         data.axes.forEach(function (axis) { axisList.appendChild(ui.dimensionAxis(axis.label, axis.options, draft.axes[axis.label], function (value) { draft.axes[axis.label] = value; syncManualDraft(); })); });
-        body.appendChild(axisList);
-        body.appendChild(ui.el("p", { className: "bv-helper" }, ["Manual labels are first-class records. Saving updates the same event id and appends provenance — it never creates a duplicate or invents CV evidence."]));
+        body.appendChild(ui.el("details", { className: "bv-provenance", open: dimensionsOpen, onToggle: function (event) { dimensionsOpen = event.target.open; } }, [ui.el("summary", {}, ["Dimensions (optional)"]), axisList]));
+        body.appendChild(ui.el("div", { className: "bv-file-bar" }, [fileActions("Export", exportCsv, exportDatasetJson), fileActions("Import", importCsv, importDatasetJson),
+          state.lastEdit ? ui.button("Undo", { variant: "ghost", size: "sm", onClick: undoLastEdit }) : null,
+          canDelete ? ui.button("Delete label", { variant: "danger", size: "sm", onClick: deleteExistingLabel }) : null,
+          ui.button("Close", { variant: "ghost", size: "sm", onClick: closeLabeling })]));
         if (importResult) {
           var resultText = importResult.error
             ? "Import failed: " + importResult.error
             : "Imported " + importResult.imported + " label" + (importResult.imported === 1 ? "" : "s") + (importResult.skipped ? " · skipped " + importResult.skipped + " duplicate" + (importResult.skipped === 1 ? "" : "s") : "") + (importResult.package ? " with source provenance" : "") + ".";
           body.appendChild(ui.el("p", { className: "bv-helper bv-import-result" + (importResult.error ? " error" : ""), role: "status", "data-bso-import-result": "true" }, [importResult.error ? ui.badge("failed", "warn") : ui.badge("ok", "in"), " " + resultText]));
         }
-        if (state.manualLabels && state.manualLabels.length) {
-          var savedLabels = ui.el("div", { className: "bv-manual-saved", "aria-label": "Saved labels for this video" });
-          savedLabels.appendChild(ui.el("span", { className: "bv-field-label" }, ["Saved labels for this video"]));
-          // Saved rows share the bounded, scrollable feed list contract so a
-          // long manual session stays navigable without growing over the video.
-          var savedFeed = ui.el("div", { className: "bv-feed" });
-          state.manualLabels.forEach(function (label, index) {
-            var savedRow = Object.assign({}, label, { sequence: label.sequence || index + 1 });
-            savedFeed.appendChild(ui.strokeFeedItem(savedRow, function () { openExistingLabel(label); }));
-          });
-          savedLabels.appendChild(savedFeed);
-          body.appendChild(savedLabels);
-        }
+        if (provenanceApi) body.appendChild(sourceProvenanceSection());
+        syncPicker(panel);
       }
       setTimeout(function () {
-        if (panel.isConnected && state.labeling && root && root.querySelector(".bv-label-panel") === panel) panel.focus();
+        if (panel.isConnected && state.labeling && root && root.querySelector(".bv-label-panel") === panel && !panel.contains(shadow.activeElement)) panel.focus();
       }, 0);
       return panel;
     }
@@ -12852,14 +13159,18 @@
         source: "manual",
         provenance: activeSuggestion ? "manual-correction" : existing ? "manual-edit" : "manual"
       };
-      if (draft.playerId) {
-        record.playerId = draft.playerId;
-        record.player = draft.playerId;
-      } else if (existing && existing.playerId != null) {
-        record.playerId = existing.playerId;
-        if (existing.player != null) record.player = existing.player;
-      } else if (existing && existing.player != null) record.player = existing.player;
-      else if (activeSuggestion && activeSuggestion.playerId != null) {
+      if (shot === "Serve") {
+        if (draft.serveType) record.serveType = draft.serveType;
+        if (draft.servePlacement) record.servePlacement = draft.servePlacement;
+      }
+      if (draft.playerChanged) {
+        record.playerId = record.player = draft.playerId;
+        if (existing && existing.player_id != null) record.player_id = draft.playerId;
+      } else if (existing) {
+        ["playerId", "player", "player_id"].forEach(function (field) {
+          if (existing[field] != null) record[field] = existing[field];
+        });
+      } else if (activeSuggestion && activeSuggestion.playerId != null) {
         record.playerId = activeSuggestion.playerId;
         if (activeSuggestion.player != null) record.player = activeSuggestion.player;
       } else if (activeSuggestion && activeSuggestion.player != null) record.player = activeSuggestion.player;
@@ -12926,6 +13237,7 @@
       // Escape is a global dismiss affordance, including while a shot button is
       // focused. Other shortcuts yield to native controls so Enter/Space do not
       // accidentally save a draft when activating a picker button.
+      if (key === "escape" && fileMenu) { event.preventDefault(); fileMenu.close(true); return; }
       if (key === "escape" && overlayMenuOpen) {
         event.preventDefault();
         overlayMenuOpen = false;
@@ -12942,6 +13254,11 @@
       // while the pill itself is focused; every other focused control keeps
       // yielding to native keys.
       var currentSeedPillFocused = Boolean(state.seeding && event.target && typeof event.target.getAttribute === "function" && String(event.target.getAttribute("data-bso-seed-corner-button")) === String(seedPoints.length));
+      // Window receives the shadow host as target. Enter on a menu item must
+      // activate that item, not also save a pending shot.
+      var origin = event.composedPath ? event.composedPath()[0] : event.target;
+      if (state.labeling && (rightsOpen || origin && /^(INPUT|TEXTAREA|SELECT|SUMMARY)$/.test(origin.tagName))) return;
+      if (state.labeling && event.key === "Enter" && isInteractiveTarget(origin)) return;
       if (isInteractiveTarget(event.target) && !currentSeedPillFocused) return;
       if (key === "o" && state.enabled && !state.seeding) {
         event.preventDefault();
@@ -12962,9 +13279,8 @@
       }
       if (!state.labeling || state.seeding) return;
       if (key >= "1" && key <= "9") {
-        draft.shot = ["Serve", "Clear", "Drop", "Smash", "Half Smash", "Lift", "Net Shot", "Net Kill", "Push"][Number(key) - 1];
         event.preventDefault();
-        syncManualDraft();
+        chooseFamily(window.BVAnalysis.families[Number(key) - 1], key === "1");
       } else if (key === "s") {
         draft.start = formatMediaTime(currentMediaTimestamp());
         event.preventDefault();
@@ -13013,9 +13329,11 @@
         // and must not be shown frozen over the new camera angle.
         if (state.enabled && !(state.seeding && state.cameraCut)) root.appendChild(liveOverlay());
         if (state.seeding) root.appendChild(seedFlow());
-        if (state.labeling && !state.seeding) root.appendChild(manualPanel());
         if (state.panels && state.panels.settings && !(state.seeding && state.cameraCut)) root.appendChild(settingsPanel());
         if (rallyLabelerEnabled()) root.appendChild(rallyLabelerPanel());
+        // On a small player the review occupies the entire overlay. Keep the
+        // editor above it while checking the opening, including its close button.
+        if (state.labeling && !state.seeding) root.appendChild(manualPanel());
       }
       // Append houghCanvas at root level for proper z-index layering (above seed-layer background but below seed-points/card)
       if (houghCanvas) root.appendChild(houghCanvas);
@@ -13190,6 +13508,8 @@
       ["keydown", "keyup", "keypress"].forEach(function (type) {
         window.addEventListener(type, isolateRallyEditableKeys, true);
       });
+      document.addEventListener("pointerdown", dismissFileMenu, true);
+      document.addEventListener("focusin", dismissFileMenu, true);
       window.addEventListener("keydown", handleKeyboardShortcuts);
       // Pointer capture covers normal browsers; the window listeners keep a
       // gesture alive in embedded/recovery DOMs that do not implement capture.

@@ -137,7 +137,7 @@
         if (value.source === "manual") {
           // A human correction does not inherit an automatic confidence just
           // because it replaces an automatic/fixture row in the feed.
-          ["confidence", "classification_confidence", "geometry_confidence"].forEach(function (field) {
+          ["serveType", "servePlacement", "confidence", "classification_confidence", "geometry_confidence"].forEach(function (field) {
             if (!Object.prototype.hasOwnProperty.call(value, field)) delete merged[positions[id]][field];
           });
         }
@@ -155,7 +155,7 @@
       var incoming = clone(record);
       next[index] = Object.assign({}, next[index], incoming);
       if (incoming && incoming.source === "manual") {
-        ["confidence", "classification_confidence", "geometry_confidence"].forEach(function (field) {
+        ["serveType", "servePlacement", "confidence", "classification_confidence", "geometry_confidence"].forEach(function (field) {
           if (!Object.prototype.hasOwnProperty.call(incoming, field)) delete next[index][field];
         });
       }

@@ -484,6 +484,16 @@ function textOf(node) {
   return (node.children || []).map(textOf).join("") || node.textContent || "";
 }
 
+// The manual file menus must dispatch only the chosen format, not the trigger.
+function fileChoice(root, action, format) {
+  const box = root.querySelector(`[data-files="${action}"]`);
+  assert.ok(box, `${action} offers one file menu`);
+  const trigger = buttonWithText(box, action);
+  trigger.dispatchEvent({ type: "click", target: trigger });
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
+  return buttonWithText(box, format);
+}
+
 function buttonWithText(root, label) {
   return root.querySelectorAll("button").find((button) => textOf(button).trim().includes(label));
 }
@@ -1048,7 +1058,7 @@ test("manual labeling survives three sequential saves, rerenders, reload, and CR
   clickData(root, "data-bso-shot", "Drive");
   assert.equal(root.querySelector('[data-bso-shot="Drive"]').getAttribute("aria-pressed"), "true");
   const playerButtons = root.querySelectorAll("[data-bso-player-id]");
-  assert.equal(playerButtons.length, 3);
+  assert.deepEqual(playerButtons.map(button => button.getAttribute("data-bso-player-id")), ["A", "B"]);
   playerButtons.forEach((button) => {
     button.dispatchEvent({ type: "click", target: button });
     assert.equal(root.querySelector(".bv-label-panel"), panel);
@@ -1116,7 +1126,7 @@ test("manual labeling survives three sequential saves, rerenders, reload, and CR
   undoButton.dispatchEvent({ type: "click", target: undoButton });
   root = reloaded.overlayRoot();
   assert.equal(savedRows(root).length, 3, "undo restores the deleted record");
-  assert.doesNotThrow(() => buttonWithText(root, "Export CSV").dispatchEvent({ type: "click", target: buttonWithText(root, "Export CSV") }));
+  assert.doesNotThrow(() => fileChoice(root, "Export", "CSV").dispatchEvent({ type: "click", target: root }));
   assert.ok(reloaded.documentRef.created.some((node) => node.tagName === "A" && node.download === "badminton-vision-shots.csv"));
 
   const closeButton = buttonWithText(root, "Close");
@@ -1186,7 +1196,7 @@ test("popup and content controls visibly change density, panels, and manual labe
 
   live.onMessage({ type: "OPEN_LABELING", requestId: "label-export-1" });
   root = live.overlayRoot();
-  assert.doesNotThrow(() => buttonWithText(root, "Export CSV").dispatchEvent({ type: "click" }));
+  assert.doesNotThrow(() => fileChoice(root, "Export", "CSV").dispatchEvent({ type: "click" }));
   assert.ok(live.documentRef.created.some((node) => node.tagName === "A" && node.download === "badminton-vision-shots.csv"));
 });
 
@@ -1289,7 +1299,7 @@ test("CSV import restores exported labels with an identical round trip and de-du
 
   // Export writes the CSV; the singleton seam keeps the exact text for the
   // round trip without reading a blob URL.
-  buttonWithText(root, "Export CSV").dispatchEvent({ type: "click" });
+  fileChoice(root, "Export", "CSV").dispatchEvent({ type: "click" });
   const exportedCsv = live.context.__BV_CONTENT_SINGLETON_V1__.lastExportCsv;
   assert.ok(typeof exportedCsv === "string" && exportedCsv.length > 0, "export produced CSV text");
   assert.match(exportedCsv.split("\n")[0], /shot_id,start_sec,end_sec,label/);
@@ -1301,8 +1311,8 @@ test("CSV import restores exported labels with an identical round trip and de-du
   restored.flushStorage();
   restored.onMessage({ type: "OPEN_LABELING", requestId: "csv-import-restore-open" });
   root = restored.overlayRoot();
-  const importButton = buttonWithText(root, "Import CSV");
-  assert.ok(importButton, "Import CSV sits next to Export CSV in the manual panel");
+  const importButton = fileChoice(root, "Import", "CSV");
+  assert.ok(importButton, "Import menu offers CSV");
   importButton.dispatchEvent({ type: "click" });
   let input = restored.documentRef.querySelector("[data-bso-import-csv-input]");
   assert.ok(input, "import opens a file picker input");
@@ -1326,7 +1336,7 @@ test("CSV import restores exported labels with an identical round trip and de-du
   });
 
   // Re-importing the same CSV is a no-op: event ids de-duplicate.
-  buttonWithText(root, "Import CSV").dispatchEvent({ type: "click" });
+  fileChoice(root, "Import", "CSV").dispatchEvent({ type: "click" });
   input = restored.documentRef.querySelector("[data-bso-import-csv-input]");
   input.files = [{ name: "badminton-vision-shots.csv", text: async () => exportedCsv }];
   input.dispatchEvent({ type: "change" });
@@ -1336,7 +1346,7 @@ test("CSV import restores exported labels with an identical round trip and de-du
   assert.equal(restored.storageWrites.at(-1).bvState.manualLabelsByVideo["youtube:real-match"].length, 2);
 
   // A foreign CSV is rejected without touching the store.
-  buttonWithText(root, "Import CSV").dispatchEvent({ type: "click" });
+  fileChoice(root, "Import", "CSV").dispatchEvent({ type: "click" });
   input = restored.documentRef.querySelector("[data-bso-import-csv-input]");
   input.files = [{ name: "points.csv", text: async () => "player,score\nA,1" }];
   input.dispatchEvent({ type: "change" });
@@ -1412,24 +1422,28 @@ test("JSON dataset export/import carries source provenance alongside labels", as
   setTime(20.5);
   buttonWithText(root, "End").dispatchEvent({ type: "click" });
   root.querySelector('[data-bso-shot="Serve"]').dispatchEvent({ type: "click" });
+  root.querySelector('[data-detail="Short"]').click();
+  root.querySelector('[data-detail="To the T"]').click();
   root = live.overlayRoot();
   root.querySelector("[data-bso-label-save]").dispatchEvent({ type: "click" });
   root = live.overlayRoot();
   assert.equal(root.querySelectorAll('[data-bso-label-source="manual"]').length, 1);
 
-  buttonWithText(root, "Export JSON").dispatchEvent({ type: "click" });
+  fileChoice(root, "Export", "JSON").dispatchEvent({ type: "click" });
   const exported = JSON.parse(live.context.__BV_CONTENT_SINGLETON_V1__.lastExportDatasetJson);
   assert.equal(exported.schema, "bv-manual-label-package/v1");
   assert.equal(exported.source.media.owner, "Captain");
   assert.equal(exported.labels.length, 1);
   assert.equal(exported.labels[0].shot, "Serve");
+  assert.equal(exported.labels[0].serveType, "Short");
+  assert.equal(exported.labels[0].servePlacement, "To the T");
 
   const restored = await createSession({ storedState: { videoKey: "youtube:real-match", enabled: true, seeded: false } });
   restored.flushStorage();
   restored.onMessage({ type: "OPEN_LABELING", requestId: "json-import-open" });
   root = restored.overlayRoot();
-  const importButton = buttonWithText(root, "Import JSON");
-  assert.ok(importButton, "Import JSON sits next to Export JSON in the manual panel");
+  const importButton = fileChoice(root, "Import", "JSON");
+  assert.ok(importButton, "Import menu offers JSON");
   importButton.dispatchEvent({ type: "click" });
   const input = restored.documentRef.querySelector("[data-bso-import-dataset-input]");
   assert.ok(input, "import opens a JSON file picker input");
@@ -1442,6 +1456,8 @@ test("JSON dataset export/import carries source provenance alongside labels", as
   assert.equal(stored.sourceProvenanceByVideo["youtube:real-match"].media.owner, "Captain");
   assert.equal(stored.manualLabelsByVideo["youtube:real-match"].length, 1);
   assert.equal(stored.manualLabelsByVideo["youtube:real-match"][0].shot, "Serve");
+  assert.equal(stored.manualLabelsByVideo["youtube:real-match"][0].serveType, "Short");
+  assert.equal(stored.manualLabelsByVideo["youtube:real-match"][0].servePlacement, "To the T");
 });
 
 test("an uncleared public URL source stays reference-only and never upgrades on import", async () => {
@@ -1453,7 +1469,7 @@ test("an uncleared public URL source stays reference-only and never upgrades on 
   assert.equal(root.querySelector("[data-bso-source-gate]").getAttribute("data-bso-source-gate"), "blocked");
   assert.match(textOf(root.querySelector("[data-bso-source-gate]")), /public URL references are evaluation-only/);
 
-  buttonWithText(root, "Export JSON").dispatchEvent({ type: "click" });
+  fileChoice(root, "Export", "JSON").dispatchEvent({ type: "click" });
   const exported = JSON.parse(live.context.__BV_CONTENT_SINGLETON_V1__.lastExportDatasetJson);
   assert.equal(exported.source.media.rightsStatus, "not-cleared");
   assert.equal(exported.source.media.mediaIncluded, false);
@@ -1463,7 +1479,7 @@ test("an uncleared public URL source stays reference-only and never upgrades on 
   restored.flushStorage();
   restored.onMessage({ type: "OPEN_LABELING", requestId: "uncleared-import-open" });
   root = restored.overlayRoot();
-  buttonWithText(root, "Import JSON").dispatchEvent({ type: "click" });
+  fileChoice(root, "Import", "JSON").dispatchEvent({ type: "click" });
   const input = restored.documentRef.querySelector("[data-bso-import-dataset-input]");
   input.files = [{ name: "package.json", text: async () => JSON.stringify(exported) }];
   input.dispatchEvent({ type: "change" });
@@ -3857,4 +3873,59 @@ test("verified review blocks overlapping drafts after import and undo, with non-
   assert.ok(panel().querySelector(".bv-rally-overlap"));
   click(panel().querySelector("[data-bso-rally-redo]"));
   assert.equal(Boolean(verified().disabled), false);
+});
+
+// First-three review uses the same saved shots as ordinary labeling, never a second set.
+test("doubles openings constrain replies, preserve drafts and revoke confirmation even after undo", async () => {
+  const videoKey = "youtube:real-match";
+  const review = {
+    source: { id: "club", videoKey, videoUrl: "https://www.youtube.com/watch?v=real-match", reviewWindow: { startSec: 0, endSec: 30 } },
+    intervals: [{ id: "r1", original: { startSec: 10, endSec: 20 }, action: "approve", comment: "Serve to rally end", verifier: "reviewer", verifiedAt: "2026-10-03" }]
+  };
+  const labels = ["Serve", "Lift", "Smash"].map((shot, i) => ({ eventId: `s${i}`, shot, player: ["A1", "B2", "A2"][i], startSec: 10 + i, source: "manual" }));
+  const live = await createSession({ storedState: { videoKey, labeling: true, settings: { rallyLabelerEnabled: true },
+    rallyReviewsByVideo: { [videoKey]: rallyModel.normalizeDocument(review) }, manualLabelsByVideo: { [videoKey]: labels } } });
+  live.flushStorage();
+  const panel = () => live.overlayRoot().querySelector(".bv-label-panel");
+  const click = label => buttonWithText(panel(), label).click();
+  const pick = selector => panel().querySelector(selector).click();
+  const players = () => panel().querySelectorAll("[data-bso-player-id]").map(b => b.getAttribute("data-bso-player-id"));
+  const state = () => live.storageWrites.at(-1).bvState;
+  const confirmation = () => state().openingsByVideo?.[videoKey]?.r1;
+  const saved = () => state().manualLabelsByVideo[videoKey].find(label => label.eventId === "s0");
+  click("Doubles");
+  assert.deepEqual(players(), ["A1", "A2", "B1", "B2"]);
+  click("First 3 shots");
+  pick('[data-bso-event-id="s1"]');
+  assert.deepEqual(players(), ["B1", "B2"]);
+  pick('[data-bso-event-id="s2"]');
+  assert.deepEqual(players(), ["A1", "A2"]);
+  pick('[data-bso-event-id="s0"]');
+  pick('[data-bso-shot="Serve"]');
+  pick('[data-detail="Flick"]');
+  pick('[data-detail="Outside"]');
+  click("All shots");
+  click("First 3 shots");
+  assert.equal(saved().serveType, undefined);
+  click("Save correction");
+  assert.equal(saved().serveType, "Flick");
+  assert.equal(saved().servePlacement, "Outside");
+  assert.equal(confirmation(), undefined);
+  click("Confirm first 3 shots");
+  assert.ok(confirmation());
+  pick('[data-bso-event-id="s0"]');
+  pick('[data-bso-shot="Clear"]');
+  click("Save correction");
+  assert.equal(saved().serveType, undefined);
+  assert.equal(saved().servePlacement, undefined);
+  assert.equal(confirmation(), undefined);
+  click("Undo");
+  assert.equal(saved().serveType, "Flick");
+  assert.equal(confirmation(), undefined);
+  pick('[data-bso-event-id="s0"]');
+  pick('[data-bso-player-id="B1"]');
+  click("Save correction");
+  pick('[data-bso-event-id="s1"]');
+  assert.deepEqual(players(), ["A1", "A2"]);
+  assert.equal(state().manualLabelsByVideo[videoKey].find(label => label.eventId === "s1").player, "B2");
 });

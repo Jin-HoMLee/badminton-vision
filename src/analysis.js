@@ -791,6 +791,110 @@
     return String(minutes).padStart(2, "0") + ":" + remaining.toFixed(3).padStart(6, "0");
   }
 
+  var shotFamilies = ["Serve", "Clear", "Drop", "Smash", "Half Smash", "Lift", "Net Shot", "Net Kill", "Push", "Drive", "Block"];
+  var serveOptions = { serveType: ["Short", "Flick", "High"], servePlacement: ["To the T", "Middle", "Across", "Outside"] };
+  function hitter(record) {
+    var ids = [record.player, record.playerId, record.player_id].filter(function (id) { return id != null && String(id).trim(); }).map(function (id) {
+      var match = /^(?:player\s+)?([ab][12]?)$/i.exec(String(id).trim());
+      return match ? match[1].toUpperCase() : "";
+    });
+    return ids.length && ids.every(function (id) { return id === ids[0]; }) ? ids[0] : "";
+  }
+  function opening(group, videoKey, confirmations) {
+    var all = group.items.map(function (item) { return item.record; });
+    var shots = all.slice(0, 3).map(function (record) {
+      var raw = record.original;
+      return { id: record.eventId, start: record.startSec, end: record.endSec, player: hitter(raw), shot: record.label,
+        type: record.label === "Serve" ? raw.serveType || null : null, placement: record.label === "Serve" ? raw.servePlacement || null : null };
+    });
+    var server = shots[0] && shots[0].shot === "Serve" && shots[0].player;
+    var result = { group: group, shots: shots, side: server ? server[0] : "", format: server ? server.length === 1 ? "Singles" : "Doubles" : "" };
+    if (!shots.length || shots[0].shot !== "Serve") result.reason = "Mark the serve first";
+    else if (shots.some(function (s, i) { return all[i + 1] && Math.round(s.start * 1000) === Math.round(all[i + 1].startSec * 1000); })) {
+      if (all[1] && Math.round(shots[0].start * 1000) === Math.round(all[1].startSec * 1000)) result.side = result.format = "";
+      result.reason = "Two shots share a time";
+    } else if (shots.length < 3) result.reason = "Mark the " + (shots.length === 1 ? "return and third shot" : "third shot");
+    else if (shots.slice(1).some(function (s) { return s.shot === "Serve"; })) result.reason = "More than one serve";
+    else if (shots.some(function (s) { return !s.id || !shotFamilies.includes(s.shot); })) result.reason = "Check the shot labels";
+    else if (shots.some(function (s) { return !s.player; })) result.reason = "Choose who played each shot";
+    else if (shots.some(function (s) { return s.player.length !== server.length; })) result.reason = "Mixed singles and doubles";
+    else if (shots[1].player[0] === server[0] || shots[2].player[0] !== server[0]) result.reason = "Check the sides on the return and third shot";
+    else if ((shots[0].type && !serveOptions.serveType.includes(shots[0].type)) || (shots[0].placement && !serveOptions.servePlacement.includes(shots[0].placement))) result.reason = "Check the serve details";
+    else {
+      result.signature = JSON.stringify([videoKey, group.id, group.start, group.end, shots]);
+      result.confirmed = Boolean(confirmations && confirmations[group.id] === result.signature);
+      if (!result.confirmed) result.reason = "Not confirmed";
+    }
+    return result;
+  }
+
+  function compareOpenings(openings) {
+    var sides = new Map(), unassigned = [];
+    openings.forEach(function (entry) {
+      if (!entry.side) { unassigned.push(entry); return; }
+      var key = entry.format + " · " + entry.side + " serves";
+      if (!sides.has(key)) sides.set(key, { key: key, side: entry.side, total: 0, patterns: [], returns: [], excluded: [] });
+      var side = sides.get(key);
+      if (!entry.confirmed) { side.excluded.push(entry); return; }
+      side.total++;
+      var pattern = JSON.stringify(entry.shots.map(function (s) { return [s.player, s.shot, s.type, s.placement]; }));
+      [ [side.patterns, pattern], [side.returns, entry.shots[1].shot] ].forEach(function (pair) {
+        var bucket = pair[0].find(function (b) { return b.key === pair[1]; });
+        if (!bucket) { bucket = { key: pair[1], entries: [] }; pair[0].push(bucket); }
+        bucket.entries.push(entry);
+      });
+    });
+    // Stable sort keeps the earliest reviewed start first when counts tie.
+    function frequency(a, b) { return b.entries.length - a.entries.length; }
+    sides.forEach(function (side) { side.patterns.sort(frequency); side.returns.sort(frequency); });
+    return { sides: Array.from(sides.values()).sort(function (a, b) { return a.side.localeCompare(b.side); }), unassigned: unassigned };
+  }
+  function videoScope(key) {
+    function matchesKey(value) {
+      if (value == null || value === "") return true;
+      if (typeof value === "object") return matchesKey(value.key) && matchesKey(value.id) && matchesKey(value.videoKey);
+      if (/^https?:/i.test(value)) return matchesUrl(value);
+      return value === key || "youtube:" + value === key;
+    }
+    function matchesUrl(value) {
+      if (value == null || value === "") return true;
+      if (typeof value === "object") return matchesUrl(value.url) && matchesUrl(value.href);
+      return root.BVState.videoKeyForUrl(value) === key;
+    }
+    function inScope(value) {
+      return [value.videoKey, value.video_key, value.videoId, value.video_id].every(matchesKey) &&
+        [value.videoUrl, value.video_url, value.url].every(matchesUrl) &&
+        [value.video, value.videoInfo, value.video_info].every(function (video) {
+          return !video || typeof video !== "object" || (matchesKey(video) && matchesUrl(video) && inScope(video));
+        });
+    }
+    return inScope;
+  }
+  function groupLabels(rows, records) {
+    var groups = rows.map(function (row) {
+      return { id: row.rally_id, start: Math.round(row.start_sec * 1000), end: Math.round(row.end_sec * 1000), items: [] };
+    });
+    var apart = [];
+    function start(record) { return record.startSec == null || record.invalidStart ? Infinity : Math.round(record.startSec * 1000); }
+    var index = 0;
+    records.slice().sort(function (a, b) { return start(a) - start(b); }).forEach(function (record) {
+      var ms = start(record);
+      var end = record.endSec == null ? null : Math.round(record.endSec * 1000);
+      // Reviewed rows are chronological and non-overlapping. A shared endpoint
+      // belongs to the later row, but a segment can finish on the earlier end.
+      while (index < groups.length && groups[index].end <= ms) index++;
+      var group = groups[index];
+      var reason = "";
+      if (record.invalidStart) reason = "Invalid start time";
+      else if (record.startSec == null) reason = "Missing start time";
+      else if (record.invalidEnd || (end != null && end < ms)) reason = "Invalid end time";
+      else if (!group || ms < group.start) reason = "Outside the reviewed rallies";
+      else if (end != null && end > group.end) reason = "Ends after " + group.id;
+      (reason ? apart : group.items).push({ record: record, reason: reason });
+    });
+    return { groups: groups, apart: apart };
+  }
+
   function importedRowDuplicate(record, existing, seenIds, seenWindows, windowSeconds) {
     var id = record && record.eventId;
     if (id != null) {
@@ -801,6 +905,8 @@
       var start = Number(record.startSec);
       var shot = String(record.shot || "").toLowerCase();
       function near(item) {
+        var player = hitter(record), other = item && hitter(item);
+        if (other && player && player !== other && player.length === other.length && textValue(item.eventId) && String(item.eventId) !== id) return false;
         return item && item.startSec != null && Math.abs(Number(item.startSec) - start) < windowSeconds && String(item.shot || "").toLowerCase() === shot;
       }
       if (seenWindows.some(near)) return true;
@@ -856,13 +962,15 @@
       });
       if (importedRowDuplicate(record, existing, seenIds, seenWindows, windowSeconds)) { skipped += 1; return; }
       seenIds[record.eventId] = true;
-      if (record.startSec != null) seenWindows.push({ startSec: record.startSec, shot: record.shot });
+      if (record.startSec != null) seenWindows.push(record);
       records.push(record);
     });
     return { records: records, imported: records.length, skipped: skipped, invalid: invalid };
   }
 
   root.BVAnalysis = {
+    families: shotFamilies, serveOptions: serveOptions, hitter: hitter, videoScope: videoScope,
+    groupLabels: groupLabels, opening: opening, compareOpenings: compareOpenings,
     shotFields: SHOT_FIELDS,
     manualShotFields: SHOT_FIELDS.concat(["player", "provenance"]),
     manualDimensions: MANUAL_DIMENSIONS.map(function (dimension) { return dimension.label; }),
