@@ -119,12 +119,23 @@
         finish({ ok: false, reason: injectionError.message || "Chrome rejected content bundle injection." });
         return;
       }
-      chrome.tabs.sendMessage(tabId, message, function () {
-        var sendError = chrome.runtime.lastError;
-        finish(sendError
-          ? { ok: false, reason: sendError.message || "The injected content bundle did not respond." }
-          : { ok: true });
-      });
+      deliverToTab(tabId, message, finish, false);
+    });
+  }
+  function deliverToTab(tabId, message, finish, allowRecovery) {
+    chrome.tabs.sendMessage(tabId, message, function (reply) {
+      var sendError = chrome.runtime.lastError;
+      // A tab open before installation can lack a receiver. A closed reply
+      // port is different: the listener may already have applied this action.
+      if (allowRecovery && sendError && /Receiving end does not exist/i.test(sendError.message)) {
+        injectContentScript(tabId, message, finish);
+        return;
+      }
+      if (sendError || !reply || reply.ok !== true) {
+        finish({ ok: false, reason: sendError && sendError.message || "The YouTube tab did not confirm the action." });
+        return;
+      }
+      finish({ ok: true });
     });
   }
   function sendToTab(message, onDone) {
@@ -133,18 +144,7 @@
     chrome.tabs.query({ active: true, currentWindow: true }, function (tabs) {
       var tab = tabs && tabs[0];
       if (!tab || tab.id == null) { finish({ ok: false, reason: "No active YouTube tab is available." }); return; }
-      chrome.tabs.sendMessage(tab.id, message, function () {
-        var sendError = chrome.runtime.lastError;
-        if (sendError) {
-          // Installing/reloading an unpacked extension does not inject its
-          // declared content scripts into an already-open YouTube tab. Make
-          // the first Live action repair that boundary instead of silently
-          // discarding the user's click.
-          injectContentScript(tab.id, message, finish);
-          return;
-        }
-        finish({ ok: true });
-      });
+      deliverToTab(tab.id, message, finish, true);
     });
   }
   function finishAction(result) {

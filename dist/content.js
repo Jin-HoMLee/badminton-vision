@@ -146,15 +146,6 @@
   // popup-backed, video-local state.
   var overlayMenuOpen = false;
 
-  function hasSeenMessage(message) {
-    var requestId = message && message.requestId;
-    if (!requestId) return false;
-    requestId = String(requestId);
-    if (seenMessageIds.indexOf(requestId) >= 0) return true;
-    seenMessageIds.push(requestId);
-    if (seenMessageIds.length > 64) seenMessageIds.shift();
-    return false;
-  }
   function hasChrome() { return typeof chrome !== "undefined"; }
   function handleExtensionContextFailure(error) {
     var message = error && error.message ? error.message : String(error || "");
@@ -4184,8 +4175,7 @@
     resetVideoLocalState("navigation");
   }
   function handleMessageAfterStorage(message) {
-    if (!message) return;
-    if (["OPEN_OVERLAY", "START_SEED", "OPEN_LABELING"].includes(message.type) && state.labeling && protectDraft()) return;
+    if (["OPEN_OVERLAY", "START_SEED", "OPEN_LABELING"].includes(message.type) && state.labeling && protectDraft()) return true;
     if (message.type === "START_SEED") {
       bindVideoState();
       startCourtSetup();
@@ -4225,20 +4215,37 @@
       stopHoughDetectionLoop();
       startHoughDetectionLoop();
     }
+    else return false;
+    return true;
   }
-  function handleMessage(message) {
-    if (!message || hasSeenMessage(message)) return;
-    if (!storageHydrated) {
-      pendingMessages.push(message);
-      return;
+  function applyMessageOnce(message) {
+    var requestId = message.requestId && String(message.requestId);
+    if (requestId && seenMessageIds.indexOf(requestId) >= 0) return true;
+    if (!handleMessageAfterStorage(message)) return false;
+    if (requestId) {
+      seenMessageIds.push(requestId);
+      if (seenMessageIds.length > 64) seenMessageIds.shift();
     }
-    handleMessageAfterStorage(message);
+    return true;
+  }
+  function handleMessage(message, _sender, sendResponse) {
+    if (!message || !message.type) return;
+    function deliver() {
+      var handled = applyMessageOnce(message);
+      if (typeof sendResponse === "function") sendResponse({ ok: handled });
+    }
+    if (!storageHydrated) {
+      // Keep each Chrome reply port open until the action (or its original) has run.
+      pendingMessages.push(deliver);
+      return true;
+    }
+    deliver();
   }
   function releasePendingMessages() {
     storageHydrated = true;
     var queued = pendingMessages;
     pendingMessages = [];
-    queued.forEach(handleMessageAfterStorage);
+    queued.forEach(function (deliver) { deliver(); });
   }
   function removeRetiredRuntimeOverlays() {
     if (!document || typeof document.querySelectorAll !== "function") return;

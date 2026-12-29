@@ -294,7 +294,7 @@ async function createSession({ videoUrl = "https://www.youtube.com/watch?v=real-
   };
 }
 
-async function createPopupSession({ deferStorage = false, failInjection = false, tabUrl = "https://www.youtube.com/watch?v=real-match", tabTitle = "Real Match Title - YouTube", tabSnapshots = null, videoInfo = null, initialVideoKey = "youtube:real-match", runtimeStatus = null, storedState = null } = {}) {
+async function createPopupSession({ deferStorage = false, failInjection = false, receiver = null, missingReceiver = !receiver, tabUrl = "https://www.youtube.com/watch?v=real-match", tabTitle = "Real Match Title - YouTube", tabSnapshots = null, videoInfo = null, initialVideoKey = "youtube:real-match", runtimeStatus = null, storedState = null } = {}) {
   const documentRef = new FakeDocument();
   const app = new FakeNode("main");
   app.setAttribute("id", "app");
@@ -321,10 +321,20 @@ async function createPopupSession({ deferStorage = false, failInjection = false,
       },
       sendMessage: (tabId, message, callback) => {
         sent.push({ tabId, message });
-        if (sent.length === 1) runtime.lastError = { message: "Could not establish connection. Receiving end does not exist." };
-        else runtime.lastError = null;
-        callback?.();
-        runtime.lastError = null;
+        function fail(reason) {
+          runtime.lastError = { message: reason };
+          callback?.();
+          runtime.lastError = null;
+        }
+        if (missingReceiver && !injection) return fail("Could not establish connection. Receiving end does not exist.");
+        if (!receiver) return callback?.({ ok: true });
+        // Chrome closes an unanswered callback port unless the listener returns literal true.
+        let replied = false;
+        const keepOpen = receiver(message, {}, (response) => {
+          replied = true;
+          callback?.(response);
+        });
+        if (!replied && keepOpen !== true) fail("The message port closed before a response was received.");
       }
     },
     scripting: {
@@ -543,6 +553,65 @@ test("fresh rally initialization creates a complete empty workspace before impor
   buttonWithText(panel, "Add missing rally").dispatchEvent({ type: "click" });
   panel = session.overlayRoot().querySelector('[data-bso-panel="rallyLabeler"]');
   assert.equal(panel.querySelectorAll("[data-bso-rally-interval]").length, 1, "the first rally can be created in fresh state");
+});
+
+// Toolbar regression: Chrome reported a closed port even though the editor opened.
+test("Label it myself dismisses on the editor's reply without injecting or repeating the action", async () => {
+  const live = await createSession({ bundle: true });
+  live.flushStorage();
+  const popup = await createPopupSession({ receiver: live.onMessage });
+  buttonWithText(popup.app, "Label it myself").dispatchEvent({ type: "click" });
+
+  const panel = live.overlayRoot().querySelector(".bv-label-panel");
+  assert.ok(panel);
+  assert.equal(popup.closed, true);
+  assert.equal(popup.injection, null);
+  assert.equal(popup.sent.length, 1);
+  assert.equal(live.runtimeStarts, 0);
+  const replies = [];
+  live.onMessage(popup.sent[0].message, {}, (reply) => replies.push(reply.ok));
+  assert.deepEqual(replies, [true]);
+  assert.equal(live.overlayRoot().querySelector(".bv-label-panel"), panel, "a duplicate must not rebuild the editor");
+});
+
+test("Label it myself retries a missing receiver once and waits for the recovered editor to hydrate", async () => {
+  const live = await createSession({ bundle: true });
+  const popup = await createPopupSession({ receiver: live.onMessage, missingReceiver: true });
+  buttonWithText(popup.app, "Label it myself").dispatchEvent({ type: "click" });
+  assert.equal(popup.sent.length, 2);
+  const [first, retry] = popup.sent;
+  assert.ok(first.message.requestId);
+  assert.equal(retry.message.requestId, first.message.requestId);
+  assert.equal(popup.closed, false);
+  assert.equal(live.overlayRoot().querySelector(".bv-label-panel"), null);
+  const replies = [];
+  assert.equal(live.onMessage(first.message, {}, (reply) => replies.push(reply.ok)), true);
+  assert.deepEqual(replies, [], "a pending duplicate must not report success early");
+
+  live.flushStorage();
+  assert.equal(popup.closed, true);
+  assert.deepEqual(replies, [true]);
+  assert.equal(live.storageWrites.filter((write) => write.bvState?.labeling).length, 1);
+  assert.ok(live.overlayRoot().querySelector(".bv-label-panel"));
+  assert.equal(live.runtimeStarts, 0);
+});
+
+test("Label it myself keeps a genuinely closed port visible without injecting over the listener", async () => {
+  const popup = await createPopupSession({ receiver() {} });
+  buttonWithText(popup.app, "Label it myself").dispatchEvent({ type: "click" });
+  assert.equal(popup.closed, false);
+  assert.match(textOf(popup.app), /Could not reach the YouTube tab/);
+  assert.match(textOf(popup.app), /The message port closed before a response was received/);
+  assert.equal(popup.injection, null);
+  assert.equal(popup.sent.length, 1);
+});
+
+test("Label it myself does not dismiss on an empty reply after recovery", async () => {
+  const popup = await createPopupSession({ missingReceiver: true, receiver(_message, _sender, reply) { reply(null); } });
+  buttonWithText(popup.app, "Label it myself").dispatchEvent({ type: "click" });
+  assert.equal(popup.closed, false);
+  assert.match(textOf(popup.app), /Could not reach the YouTube tab/);
+  assert.equal(popup.sent.length, 2);
 });
 
 test("popup keeps a failed recovery injection visible instead of closing silently", async () => {
