@@ -1,0 +1,17 @@
+.bv-rally-check,
+.bv-rally-check .bv-check-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-2);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.bv-rally-check select { max-width: 100%; }
+.bv-rally-check .bv-check-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin-top: var(--sp-1);
+}
+.bv-rally-check [role="status"]:empty { display: none; }
+.bv-rally-check summary { cursor: pointer; }
