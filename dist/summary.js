@@ -73,24 +73,20 @@
   }
   function reviewedRallies(raw, videoKey) {
     if (!raw.settings?.rallyLabelerEnabled && !raw.videoKey && !raw.videoUrl) return null;
-    if (!raw.settings?.rallyLabelerEnabled && !window.BVState.rallyReviewForVideo(raw, videoKey)) return null;
+    var review = window.BVState.lookupSavedReview(raw, videoKey, "active");
+    if (!raw.settings?.rallyLabelerEnabled && !review.present) return null;
     var api = window.BVRallyLabeler;
     var model = { count: 0, rows: [], reason: "Open Match summary from the matching video." };
-    if (!videoKey || !videoKey.startsWith("youtube:") || !(raw.videoKey || raw.videoUrl) || !matchesVideo(raw, videoKey)) return model;
-    var saved = window.BVState.rallyReviewForVideo(raw, videoKey);
-    if (!saved) {
+    if (!videoKey || !videoKey.startsWith("youtube:") || review.status === "mismatched") return model;
+    if (review.status === "missing") {
       model.reason = "No saved review for this video.";
       return model;
     }
-    var doc;
-    try {
-      // Do not supply a fallback key: normalization would grant an unbound draft this video's identity.
-      doc = api.normalizeDocument(saved);
-    } catch (error) {
+    if (review.status === "invalid") {
       model.reason = "Check the saved review in Rally boundary review.";
       return model;
     }
-    if (!doc.source.videoKey || !matchesVideo(doc.source, videoKey)) return model;
+    var doc = review.document;
     var status = api.completion(doc);
     model.range = doc.source.reviewWindow;
     model.complete = status.complete;
