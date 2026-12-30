@@ -33,11 +33,13 @@
       if (Object.keys(fields).some(key => scope[key] !== undefined && scope[key] !== row[key])) continue;
       rows.push(row);
       if (row.reason) excluded.push(row);
-      if (!row.opening.confirmed || rally.removed || rally.conflict) continue;
+      if (!row.opening.signature || rally.removed || rally.conflict) continue;
       // Match scope pools games; a blank service detail is a value, not a wildcard.
       const key = JSON.stringify([row.format, row.side, row.type, row.placement, row.reply, row.third]);
-      if (!patterns.has(key)) patterns.set(key, { key, rows: [], wins: 0, losses: 0, decided: 0 });
+      if (!patterns.has(key)) patterns.set(key, { key, rows: [], matches: [], wins: 0, losses: 0, decided: 0 });
       const pattern = patterns.get(key);
+      pattern.matches.push(row);
+      if (!row.opening.confirmed) continue;
       pattern.rows.push(row);
       if (!row.reason) {
         pattern.decided++;
@@ -45,12 +47,12 @@
         else pattern.losses++;
       }
     }
-    return { rows, excluded, patterns: [...patterns.values()].sort((a, b) => b.decided - a.decided) };
+    return { rows, excluded, patterns: [...patterns.values()].filter(p => p.rows.length).sort((a, b) => b.decided - a.decided) };
   }
 
   function time(ms) {
     if (!Number.isSafeInteger(ms) || ms < 0) return 'Time unknown';
-    return Math.floor(ms / 60000) + ':' + ((ms % 60000) / 1000).toFixed(3).padStart(6, '0');
+    return root.BVRallyLabeler.formatSeconds(ms / 1000);
   }
 
   function title(row) { return 'Rally ' + (row.rally.number ?? row.rally.group.id); }
@@ -67,16 +69,18 @@
     return buttons.length ? el('div', { className: 'bo-actions' }, buttons) : null;
   }
 
-  function contacts(snapshot, row) {
+  function contacts(row) {
     const group = row.rally.group;
-    const shots = group.items.map(({ record }) => ({
+    return group.items.map(({ record }) => ({
       id: record.eventId, player: root.BVAnalysis.hitter(record.original), label: record.label,
       ms: record.startSec == null ? NaN : Math.round(record.startSec * 1000)
     }));
-    for (const hit of snapshot.pendingHits || []) {
-      if (hit.timeMs >= group.start && hit.timeMs < group.end) shots.push({ ms: hit.timeMs, label: 'Pending hit' });
-    }
-    return shots.sort((a, b) => a.ms - b.ms);
+  }
+
+  function pendingNotes(snapshot, row) {
+    const { start, end } = row.rally.group;
+    return (snapshot.pendingHits || []).filter(hit => hit.timeMs >= start && hit.timeMs < end)
+      .map(hit => el('div', {}, ['Pending hit at ', time(hit.timeMs)]));
   }
 
   // Bookmarks can compare incomplete rallies. Re-resolve both IDs against this
@@ -87,10 +91,11 @@
       return el('p', { role: 'status' }, ['Choose two different available rallies.']);
     }
     const rows = pair.map(r => classify(snapshot, r));
-    const lists = rows.map(row => contacts(snapshot, row));
+    const lists = rows.map(contacts);
     const count = Math.max(1, ...lists.map(list => list.length));
     const heads = rows.map(row => el('div', {}, [
-      el('strong', {}, [title(row)]), ' — ', row.reason || `${row.side} ${result(row).toLowerCase()} on serve`, controls(row, actions)
+      el('strong', {}, [title(row)]), ' — ', row.reason || `${row.side} ${result(row).toLowerCase()} on serve`, controls(row, actions),
+      ...pendingNotes(snapshot, row)
     ]));
     const columns = lists.map((list, i) => el('ol', {
       'aria-label': title(rows[i]) + ' shots', style: { gridRow: '2 / span ' + count, gridColumn: String(i + 1) }
@@ -111,7 +116,7 @@
   }
 
   function drillDown(snapshot, pattern, actions) {
-    const rows = pattern.rows;
+    const rows = pattern.matches;
     const list = el('div', { className: 'bo-list' });
     function show(filter) {
       const matches = rows.filter(row => filter === 'All' || (row.reason ? 'Excluded' : result(row)) === filter);
@@ -164,7 +169,7 @@
           el('strong', {}, [headline]), decided > 0 && decided < 5 ? ' (small sample)' : '',
           el('div', {}, [format + ', ' + side + ' serves: ', icon('Serve'), type || 'Type unknown', ', ', placement || 'placement unknown',
             ' → ', icon(reply), reply, ' → ', icon(third), third]),
-          `${rows.length} confirmed, ${rows.length - decided} without a decision`
+          `${rows.length} confirmed, ${pattern.matches.length - decided} excluded`
         ])]);
         details.addEventListener('toggle', () => {
           if (details.open && details.children.length === 1) details.append(...drillDown(snapshot, pattern, actions));
@@ -173,7 +178,10 @@
       });
       if (excluded.length) {
         const counts = new Map();
-        for (const row of excluded) counts.set(row.reason, (counts.get(row.reason) || 0) + 1);
+        for (const row of excluded) {
+          const reason = row.reason.startsWith('Label the hit at ') ? 'Pending hit' : row.reason;
+          counts.set(reason, (counts.get(reason) || 0) + 1);
+        }
         views.push(el('details', {}, [el('summary', {}, [`All exclusions (${excluded.length}): `,
           [...counts].map(([reason, n]) => `${reason} (${n})`).join(', ')]),
           ...excluded.map(row => el('div', { className: 'bo-row' }, [el('strong', {}, [title(row)]), row.reason, controls(row, actions)]))]));
@@ -200,5 +208,5 @@
     ]);
   }
 
-  root.BVOpenings = { selectOutcomes, contacts, renderComparison, render };
+  root.BVOpenings = { selectOutcomes, renderComparison, render };
 })(globalThis);

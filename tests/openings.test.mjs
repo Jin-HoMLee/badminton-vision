@@ -4,7 +4,7 @@ import { match } from './openings-match.mjs';
 import '../src/ui.js';
 import '../src/review-tools/openings.js';
 
-const { selectOutcomes, contacts } = BVOpenings;
+const { selectOutcomes, renderComparison } = BVOpenings;
 function tally(snapshot, filters) {
   return selectOutcomes(snapshot, filters).patterns.map(p => [p.wins, p.decided, p.losses]);
 }
@@ -16,6 +16,8 @@ test('partner and server share a pattern; checking 22 and changing only its scor
   const { patterns, excluded } = selectOutcomes(initial);
   assert.deepEqual(tally(initial), [[6, 9, 3]]);
   assert.equal(patterns[0].rows.length, 12);
+  assert.equal(patterns[0].matches.length, 14);
+  assert.deepEqual(patterns[0].matches.filter(row => row.reason).map(row => row.rally.number), [19, 22, 26, 35, 37]);
   assert.deepEqual(excluded.map(row => row.reason), ['Let', 'Not confirmed', 'No result', 'No result', 'Not confirmed']);
   assert.deepEqual(initial, before);
   const edited = structuredClone(initial);
@@ -79,12 +81,49 @@ test('edits, missing shots, conflicts, removed rallies and pending hits through 
   assert.equal(reasons.get(absent), 'No result');
 });
 
-test('comparison keeps event identities, real times, and a pending contact in its place', () => {
+// Exercise the actual UI builders; browser layout and keyboard navigation need a browser.
+function element(tag) {
+  return {
+    nodeType: 1, tag, children: [], style: {},
+    appendChild(child) { this.children.push(child); },
+    setAttribute(key, value) { this[key] = value; },
+    addEventListener(key, listener) { this[key] = listener; },
+    get textContent() { return this.children.map(child => child.textContent).join(''); }
+  };
+}
+
+test('comparison keeps pending hits unnumbered and only the explicit serve buttons request a jump', t => {
+  globalThis.document = { createElement: element, createElementNS: (_, tag) => element(tag), createTextNode: textContent => ({ textContent }) };
+  t.after(() => { delete globalThis.document; });
   const snapshot = match();
-  const rows = selectOutcomes(snapshot).rows;
-  snapshot.pendingHits.push({ timeMs: 197000 });
-  assert.deepEqual(contacts(snapshot, rows[2]).slice(2, 4), [
-    { ms: 197000, label: 'Pending hit' }, { ms: 197950, id: 'hit-197.95', label: 'Smash', player: 'A2' }
-  ]);
-  assert.equal(contacts(snapshot, rows[4]).length, 3);
+  const pair = snapshot.rallies.filter(r => [8, 15].includes(r.number));
+  snapshot.pendingHits.push({ timeMs: 198200 });
+  const { group, score } = pair[1];
+  group.start = 3601000;
+  group.end = 3605000;
+  score.bounds = { startSec: 3601, endSec: 3605 };
+  for (const { record } of group.items) record.startSec += 3139;
+  snapshot.confirmations[group.id] = BVAnalysis.opening(group, snapshot.videoKey).signature;
+  group.items[4].record.startSec = null;
+  const jumps = [];
+  const view = renderComparison(snapshot, pair.map(r => r.group.id), {
+    openEditor() {}, bookmark() {}, goToServe: rally => jumps.push(rally.group.id)
+  });
+  const [left, right, first, second] = view.children;
+  assert.match(left.textContent, /Pending hit.*3:18\.200/);
+  assert.equal(first.children.length, 5);
+  assert.equal(first.children[2]['data-event-id'], 'hit-197.95');
+  assert.match(first.children[2].textContent, /A2 Smash.*3:17\.950/);
+  for (const list of [first, second]) assert.match(list.children[3].textContent, /Block/);
+  assert.match(second.children[4].textContent, /Time unknown/);
+  assert.match(second.children[0].textContent, /1:00:01\.000/);
+  const buttons = [left, right].map(head => head.children.find(child => child.className === 'bo-actions').children);
+  for (const group of buttons) {
+    for (const control of group.filter(b => b.textContent !== 'Go to serve')) control.click();
+  }
+  assert.deepEqual(jumps, []);
+  for (const group of buttons) group.find(b => b.textContent === 'Go to serve').click();
+  assert.deepEqual(jumps, ['serve-196', 'serve-462']);
+  const shorter = renderComparison(snapshot, ['serve-196', 'serve-550']).children[3];
+  assert.equal(shorter.children[3].textContent, 'No shot recorded');
 });
