@@ -630,6 +630,19 @@
     return "url:" + text.replace(/#.*$/, "");
   }
 
+  function hitsForVideo(raw, key) {
+    var items = raw.hitsByVideo?.[key];
+    var seen = new Set(), hits = [];
+    if (!Array.isArray(items)) return hits;
+    items.forEach(function (hit) {
+      if (!hit || typeof hit.id !== "string" || !hit.id || seen.has(hit.id) ||
+          !Number.isSafeInteger(hit.timeMs) || hit.timeMs < 0 || !Number.isSafeInteger(hit.order) || hit.order < 0) return;
+      seen.add(hit.id);
+      hits.push({ id: hit.id, timeMs: hit.timeMs, order: hit.order });
+    });
+    return hits;
+  }
+
   function labelsForVideo(stateOrMap, videoKey) {
     var map = stateOrMap && stateOrMap.manualLabelsByVideo ? stateOrMap.manualLabelsByVideo : stateOrMap;
     if (!map || videoKey == null || !Array.isArray(map[String(videoKey)])) return [];
@@ -721,16 +734,8 @@
     var labelOptions = options || {};
     var mapSource = raw.manualLabelsByVideo || raw.labelsByVideo || (raw.manualLabelStore && raw.manualLabelStore.videos) || {};
     value.hitsByVideo = Object.create(null);
-    Object.entries(raw.hitsByVideo || {}).forEach(function (entry) {
-      var seen = new Set(), hits = [];
-      if (!Array.isArray(entry[1])) return;
-      entry[1].forEach(function (hit) {
-        if (!hit || typeof hit.id !== "string" || !hit.id || seen.has(hit.id) ||
-            !Number.isSafeInteger(hit.timeMs) || hit.timeMs < 0 || !Number.isSafeInteger(hit.order) || hit.order < 0) return;
-        seen.add(hit.id);
-        hits.push({ id: hit.id, timeMs: hit.timeMs, order: hit.order });
-      });
-      value.hitsByVideo[entry[0]] = hits;
+    Object.keys(raw.hitsByVideo || {}).forEach(function (key) {
+      value.hitsByVideo[key] = hitsForVideo(raw, key);
     });
     value.manualLabelsByVideo = copyLabelMap(mapSource, labelOptions);
     value.labelUndoByVideo = copyUndoMap(raw.labelUndoByVideo);
@@ -1016,6 +1021,7 @@
     normalizeLabel: normalizeLabel,
     normalizeLabelStore: function (input, videoKey, options) { return stateForVideo(input, videoKey, options); },
     stateForVideo: stateForVideo,
+    hitsForVideo: hitsForVideo,
     labelsForVideo: labelsForVideo,
     sourceProvenanceForVideo: sourceProvenanceForVideo,
     rallyReviewForVideo: rallyReviewForVideo,

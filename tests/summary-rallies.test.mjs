@@ -712,7 +712,7 @@ test("one-tap review: the summary and worker both exclude gaps through contact t
   const signature = page.analysis.opening(group, key).signature;
   const check = { type: "CHECK_OPENING", key, rally: id, previous: "", signature, version: "" };
   const hit = (timeMs, order) => ({ id: `tap-${order}`, timeMs, order });
-  state.hitsByVideo = { [key]: [hit(1198121, 1)] };
+  state.hitsByVideo = { [key]: [null, { id: "missing-time", order: 0 }, hit(1198121, 1)] };
   assert.equal(await worker.send(check), true);
   page.refresh();
   assert.match(page.app.text, /1 of 1 openings confirmed/);

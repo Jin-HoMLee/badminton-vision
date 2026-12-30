@@ -412,8 +412,9 @@ function currentOpenings(raw, key, requireActive) {
   if (!doc.source.videoKey || !matches(doc.source)) return null;
   const rows = BVRallyLabeler.shotRows(doc, true);
   const records = BVAnalysis.normalizeManualLabels(raw, { videoKey: key, manualScope: BVAnalysis.videoScope(key), fixtureRows: BVFixtures.strokes });
+  const hits = BVState.hitsForVideo(raw, key);
   return new Map(BVAnalysis.groupLabels(rows, records).groups.map(group =>
-    [group.id, BVAnalysis.opening(group, key, null, raw.hitsByVideo?.[key]).signature]));
+    [group.id, BVAnalysis.opening(group, key, null, hits).signature]));
 }
 async function writeMatch(message) {
   const { bvState: latest = {} } = await chrome.storage.local.get('bvState');

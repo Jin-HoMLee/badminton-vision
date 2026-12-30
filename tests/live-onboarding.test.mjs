@@ -4974,6 +4974,7 @@ test("one-tap review: a time preview can be cancelled, kept separately or commit
   assert.equal(marks()[0].timeMs, 12000);
   cancel.click();
   assert.equal(find('[aria-label="Hit time"]').value, "0:12.000");
+  assert.equal(textOf(find("[data-bso-label-window]")), "00:12.000 → —");
   live.video.currentTime = 12.2;
   press("Start"); press("Save time"); await live.drain();
   assert.equal(marks()[0].timeMs, 12200);
@@ -5021,16 +5022,26 @@ test("one-tap review: replacement and undo regroup the same contacts in the list
   const { broadcasts: [sample] } = JSON.parse(await readFile("corpus/rally-review.json", "utf8"));
   const key = `youtube:${new URL(sample.url).searchParams.get("v")}`;
   const review = rallyModel.normalizeDocument({ source: { id: sample.broadcast, videoKey: key, videoUrl: sample.url }, intervals: sample.evidence.slice(3, 5) });
-  const { live, tap, panel, find, press, marks } = await hitEditor({ videoKey: key, labeling: true, rallyReviewsByVideo: { [key]: review } }, sample.url);
+  const prior = { eventId: "serve-b", shot: "Serve", player: "B", startSec: 1177, source: "manual" };
+  const { live, tap, panel, find, press, marks, labels } = await hitEditor({ videoKey: key, labeling: true,
+    manualLabelsByVideo: { [key]: [prior] }, rallyReviewsByVideo: { [key]: review } }, sample.url);
   tap(1177.2); tap(1178.36); await live.drain();
   const initial = marks();
+  const saved = labels();
   press("This rally");
   function check(expected) {
     assert.deepEqual(panel().querySelectorAll("[data-hit-id]").map(node => node.getAttribute("data-hit-id")), expected);
     assert.deepEqual(panel().querySelectorAll("[data-hit-mark]").map(node => node.getAttribute("data-hit-mark")), expected);
+    assert.deepEqual(panel().querySelectorAll('[data-bso-label-source="manual"]').map(row => row.getAttribute("data-bso-event-id")), expected.length ? [prior.eventId] : []);
     assert.deepEqual(marks(), initial);
+    assert.deepEqual(labels(), saved);
   }
-  check(initial.map(hit => hit.id));
+  function checkScopes(expected) {
+    check(expected);
+    press("All shots"); check(initial.map(hit => hit.id));
+    press("This rally"); check(expected);
+  }
+  checkScopes(initial.map(hit => hit.id));
   const replacement = rallyModel.normalizeDocument(review);
   replacement.intervals[0].action = "correction";
   replacement.intervals[0].corrected.startSec = 1179;
@@ -5038,11 +5049,11 @@ test("one-tap review: replacement and undo regroup the same contacts in the list
   const input = live.documentRef.querySelector("[data-bso-rally-import-input]");
   input.files = [{ name: "review.json", text: () => rallyModel.serialize(replacement) }];
   input.dispatchEvent({ type: "change" }); await live.drain();
-  check([]);
+  checkScopes([]);
   assert.ok(find("[data-review-hits]").disabled);
   find("[data-review-hits]").click(); check([]);
   find("[data-bso-rally-undo]").click(); await live.drain();
-  check(initial.map(hit => hit.id));
+  checkScopes(initial.map(hit => hit.id));
   press("Find score"); find("[data-review-hits]").click();
   find('[data-bso-shot="Clear"]').click(); find("[data-bso-label-save]").click(); await live.drain();
   assert.equal(find('[aria-label="Hit time"]').value, "19:38.360");
@@ -5059,4 +5070,87 @@ test("one-tap review: only an acknowledged conversion reaches the live stroke fe
   await live.drain(); assert.equal(feed().length, 0);
   press("Retry save"); await live.drain();
   assert.deepEqual(feed().map(row => row.getAttribute("data-bso-event-id")), [labels()[0].eventId]);
+});
+
+test("one-tap review: a submitted hit waiting on editor layout warns before leaving", async () => {
+  const { live, tap, find } = await hitEditor();
+  tap(12); await live.drain();
+  find("[data-hit-id]").click(); find('[data-bso-shot="Drive"]').click();
+  find("[data-bso-panel-collapse]").click(); find("[data-bso-panel-collapse]").click();
+  function warns() {
+    let warned = false;
+    live.emitWindow("beforeunload", { preventDefault() { warned = true; } });
+    return warned;
+  }
+  assert.equal(warns(), false);
+  find("[data-bso-label-save]").click();
+  assert.ok(warns());
+  await live.drain(); assert.equal(warns(), false);
+});
+
+test("one-tap review: switch save follows shot choice, invalid clocks, ties and correction", async () => {
+  const { live, tap, find, press, labels, marks } = await hitEditor();
+  tap(12); tap(12.4); await live.drain();
+  find("[data-hit-id]").click(); press("+0.1 s");
+  find(".bv-feed").querySelectorAll("[data-hit-id]")[1].click();
+  const save = find("[data-bso-label-save]"), both = find("[data-switch-shot]").querySelector("button");
+  assert.ok(both.disabled);
+  find('[data-bso-shot="Lift"]').click();
+  assert.equal(both.disabled, false);
+  const clock = find('[aria-label="Hit time"]');
+  for (const value of ["bad", "999:59", "0:12.400"]) {
+    clock.value = value; clock.dispatchEvent({ type: "change" });
+    assert.ok(save.disabled && both.disabled && find("[data-save-time]").disabled, value);
+    find("[data-save-time]").click(); save.click(); both.click(); await live.drain();
+    assert.equal(labels().length, 0);
+    assert.equal(marks()[0].timeMs, 12000);
+  }
+  clock.value = "0:12.300"; clock.dispatchEvent({ type: "change" });
+  assert.equal(both.disabled, false);
+  both.click(); await live.drain();
+  assert.equal(labels()[0].startSec, 12.3);
+  assert.equal(find('[aria-label="Hit time"]').value, "0:12.400");
+});
+
+for (const format of ["CSV", "JSON"]) test(`one-tap review: ${format} duplicates wait for the submitted hit`, async () => {
+  const source = await hitEditor();
+  source.tap(12); await source.live.drain();
+  source.find("[data-hit-id]").click(); source.find('[data-bso-shot="Clear"]').click();
+  source.find("[data-bso-label-save]").click(); await source.live.drain();
+  fileChoice(source.panel(), "Export", format).click();
+  const output = source.live.context.__BV_CONTENT_SINGLETON_V1__;
+  const { live, tap, panel, find, labels } = await hitEditor();
+  tap(12); await live.drain();
+  find("[data-hit-id]").click(); find('[data-bso-shot="Drive"]').click();
+  fileChoice(panel(), "Import", format).click();
+  const input = live.documentRef.querySelector(format === "CSV" ? "[data-bso-import-csv-input]" : "[data-bso-import-dataset-input]");
+  find("[data-bso-label-save]").click();
+  input.files = [{ text: () => format === "CSV" ? output.lastExportCsv : output.lastExportDatasetJson }];
+  input.dispatchEvent({ type: "change" });
+  assert.equal(find('[data-bso-label-source="manual"]'), null);
+  await live.drain();
+  assert.deepEqual(labels().map(row => [row.eventId, row.shot]), [[source.labels()[0].eventId, "Drive"]]);
+  assert.match(textOf(panel()), /Imported 0 labels · skipped 1 duplicate/);
+});
+
+test("one-tap review: undoing the last conversion keeps a separate suggestion available", async () => {
+  const { live, panel, find, tap } = await hitEditor({ videoKey: "youtube:real-match", enabled: true, labeling: true });
+  live.publishRuntimeView({ analyzer: "fixture-probe-v1", phase: "result", fallbacks: [], capabilities: {}, result: { kind: "runtime-integration-probe" } });
+  tap(12); await live.drain();
+  find("[data-hit-id]").click(); find('[data-bso-shot="Drive"]').click();
+  find("[data-bso-label-save]").click(); await live.drain();
+  assert.ok(buttonWithText(panel(), "Accept suggestion"));
+  buttonWithText(find(".bv-file-bar"), "Undo").click(); await live.drain();
+  assert.ok(buttonWithText(panel(), "Accept suggestion"));
+});
+
+test("one-tap review: recovery shows the refused contact outside This rally without widening it", async () => {
+  const { broadcasts: [sample] } = JSON.parse(await readFile("corpus/rally-review.json", "utf8"));
+  const key = `youtube:${new URL(sample.url).searchParams.get("v")}`;
+  const review = rallyModel.normalizeDocument({ source: { id: sample.broadcast, videoKey: key, videoUrl: sample.url }, intervals: sample.evidence.slice(3, 5) });
+  const { live, tap, find, press } = await hitEditor({ videoKey: key, labeling: true, rallyReviewsByVideo: { [key]: review } }, sample.url);
+  tap(1177.2); await live.drain(); press("This rally");
+  live.worker.failNext(); tap(1184); await live.drain();
+  assert.match(textOf(find(".bv-save-recovery")), /19:44\.000/);
+  assert.doesNotMatch(textOf(find(".bv-shot-list")), /19:44\.000/);
 });
