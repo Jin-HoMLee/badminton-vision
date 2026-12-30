@@ -1,3 +1,4 @@
+import { reviewCases } from "./saved-review-cases.mjs";
 import { matchWorker } from "./match-worker.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -747,4 +748,31 @@ test("one-tap review: a late burst keeps a confirmed opening when the active vid
   assert.ok(await worker.send({ type: "STORE_MATCH", key, state: next, previous: "", version: "later", checks }));
   assert.equal(page.storage.bvState.openingsByVideo[key][id], signature);
   assert.equal(await worker.send({ ...check, previous: signature, signature: "", version: "later" }), false);
+});
+
+// Saved review ownership: both download and queued confirmation re-read the
+// latest review, even when the previous signature and version still match.
+test("saved review lookup rechecks export and queued opening ownership", async () => {
+  const { state, doc } = comparison();
+  const key = state.videoKey, rally = doc.intervals[1].id;
+  const page = manualPage(state);
+  const worker = matchWorker(page.storage);
+  const group = page.analysis.groupLabels(page.model(state, key).rows, page.analysis.normalizeManualLabels(state, { videoKey: key })).groups[1];
+  const signature = page.analysis.opening(group, key).signature;
+  const other = saved(doubles);
+  for (const [name, review, active] of [
+    ["changed active key", doc, { videoKey: other.videoKey }],
+    ["changed active URL", doc, { videoUrl: other.videoUrl }],
+    ...reviewCases(doc)
+  ]) {
+    page.storage.bvState = structuredClone(state);
+    page.refresh();
+    page.button().click();
+    const pending = worker.send({ type: "CHECK_OPENING", key, rally, previous: "", signature, version: "" });
+    Object.assign(page.storage.bvState, active);
+    page.storage.bvState.rallyReviewsByVideo = review ? { [key]: review } : {};
+    page.respond();
+    assert.equal(await pending, name === "usable", name);
+    assert.equal(page.files.length, name === "usable" ? 1 : 0, name);
+  }
 });

@@ -45,6 +45,7 @@
   // Both panels edit one review. Its canonical document
   // is persisted by video key; transient selection/zoom/gesture state is not.
   var rallyDocument = null;
+  var savedReviewBlocked = false;
   var rallySelectedId = null;
   var rallyFocusedUnresolvedId = null;
   function timelineViews() {
@@ -188,7 +189,7 @@
     clearRallyGesture(true);
     var previous = rallyBase || rallyDocument;
     rallyBase = rallyNotice = importResult = null;
-    rallyDocument = savedReview(key);
+    rallyDocument = loadEditorReview(key);
     evidenceDrafts.clear();
     if (!rallyDocumentsEqual(previous, rallyDocument)) {
       rallyUndoStack = []; rallyRedoStack = [];
@@ -1138,7 +1139,7 @@
       pendingShot = conversion.target;
     }
     importResult = null;
-    rallyDocument = savedReview(activeVideoKey);
+    rallyDocument = loadEditorReview(activeVideoKey);
     rallySelectedId = null;
     timelines = timelineViews();
     rallyPanelScrollTop = 0;
@@ -1186,7 +1187,7 @@
     else {
       activeVideoKey = key;
       state = window.BVState.stateForVideo(state, key);
-      if (!rallyBase) rallyDocument = savedReview(key);
+      if (!rallyBase) rallyDocument = loadEditorReview(key);
       restoreReviewState();
       restoreCalibrationState();
     }
@@ -2245,15 +2246,14 @@
     } catch (_) { return null; }
   }
   function savedReview(key) {
-    var saved = window.BVState.rallyReviewForVideo(state, key);
-    if (!saved) return null;
-    try {
-      var doc = rallyApi.normalizeDocument(saved);
-      if (doc.source.videoKey === key && (!doc.source.videoUrl || window.BVState.videoKeyForUrl(doc.source.videoUrl) === key)) return doc;
-    } catch (error) {
-      rallyNotice = { ok: false, message: error.message };
-    }
-    return null;
+    var result = window.BVState.lookupSavedReview(state, key, "specified");
+    if (result.error) rallyNotice = { ok: false, message: result.error.message };
+    return result;
+  }
+  function loadEditorReview(key) {
+    var result = savedReview(key);
+    savedReviewBlocked = result.present && !result.document;
+    return result.document || null;
   }
   function rallyLabelerEnabled() {
     return Boolean(rallyApi && state.settings && state.settings.rallyLabelerEnabled);
@@ -2453,7 +2453,7 @@
     }
   }
   function blockedReview() {
-    return !rallyDocument && Boolean(window.BVState.rallyReviewForVideo(state, activeVideoKey));
+    return !rallyDocument && savedReviewBlocked;
   }
   function reviewWarning() {
     return ui.el("p", { role: "alert" }, ["The saved review is unreadable or belongs to a different video. It has not been replaced. Check the video and the review source before importing a replacement."]);
@@ -2473,7 +2473,7 @@
     });
   }
   function ensureRallyDocument() {
-    if (!rallyLabelerEnabled() || rallyDocument || failedMatches.has(activeVideoKey) || window.BVState.rallyReviewForVideo(state, activeVideoKey)) return false;
+    if (!rallyLabelerEnabled() || rallyDocument || failedMatches.has(activeVideoKey) || blockedReview()) return false;
     var created = freshRallyDocument();
     if (!created) return false;
     rallySelectedId = null;
@@ -3503,7 +3503,7 @@
       if (next) {
         clearRallyGesture(true);
         activeVideoKey = activeVideoKey || currentVideoKey();
-        if (!rallyBase) rallyDocument = savedReview(activeVideoKey);
+        if (!rallyBase) rallyDocument = loadEditorReview(activeVideoKey);
       }
       persist();
       render();
@@ -4047,7 +4047,7 @@
     return api.normalizeManualLabels(state, { videoKey: key, manualScope: api.videoScope(key), fixtureRows: data.strokes });
   }
   function openingRows(key) {
-    return rallyApi.shotRows(savedReview(key), true);
+    return rallyApi.shotRows(savedReview(key).document || null, true);
   }
   function pruneOpenings(key) {
     var checks = (state.openingsByVideo || {})[key];
@@ -5160,7 +5160,7 @@
       restoreReviewState();
     }
     activeVideoKey = key;
-    if (!rallyBase) rallyDocument = savedReview(key);
+    if (!rallyBase) rallyDocument = loadEditorReview(key);
     if (!rallyIntervalById(rallySelectedId)) rallySelectedId = rallyDocument?.intervals[0]?.id || null;
     if (video && Number.isFinite(video.currentTime) && !state.stale) state.time = formatMediaTime(video.currentTime);
     // A restored open panel starts a new draft at the actual media clock. Do

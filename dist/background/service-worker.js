@@ -405,12 +405,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 const matchFields = ['hitsByVideo', 'manualLabelsByVideo', 'labelUndoByVideo', 'sourceProvenanceByVideo',
   'rallyReviewsByVideo', 'scoresByVideo', 'rallyEstimateReceiptsByVideo', 'matchFormatsByVideo', 'openingsByVideo'];
 let writes = Promise.resolve();
-function currentOpenings(raw, key, requireActive) {
-  const matches = item => (!item.videoKey || item.videoKey === key) && (!item.videoUrl || BVState.videoKeyForUrl(item.videoUrl) === key);
-  if (requireActive && (!(raw.videoKey || raw.videoUrl) || !matches(raw))) return null;
-  const doc = BVRallyLabeler.normalizeDocument(BVState.rallyReviewForVideo(raw, key));
-  if (!doc.source.videoKey || !matches(doc.source)) return null;
-  const rows = BVRallyLabeler.shotRows(doc, true);
+function currentOpenings(raw, key, scope) {
+  const review = BVState.lookupSavedReview(raw, key, scope);
+  if (review.status === 'mismatched') return null;
+  // Reject the queued write rather than pruning confirmations from unreadable data.
+  if (!review.document) throw review.error || new TypeError('Missing saved review');
+  const rows = BVRallyLabeler.shotRows(review.document, true);
   const records = BVAnalysis.normalizeManualLabels(raw, { videoKey: key, manualScope: BVAnalysis.videoScope(key), fixtureRows: BVFixtures.strokes });
   const hits = BVState.hitsForVideo(raw, key);
   return new Map(BVAnalysis.groupLabels(rows, records).groups.map(group =>
@@ -423,7 +423,7 @@ async function writeMatch(message) {
   const checks = latest.openingsByVideo?.[key] || {};
   if (message.type === 'CHECK_OPENING') {
     if (!key || message.version !== (versions[key] || '') || (checks[message.rally] || '') !== message.previous) return false;
-    const signature = currentOpenings(latest, key, true)?.get(message.rally);
+    const signature = currentOpenings(latest, key, 'active')?.get(message.rally);
     if (!signature || signature !== (message.signature || message.previous)) return false;
     const next = { ...checks };
     if (message.signature) next[message.rally] = message.signature;
@@ -458,7 +458,7 @@ async function writeMatch(message) {
     next.lastEdit = next.labelUndoByVideo[next.videoKey] || null;
   }
   if (edit && Object.keys(next.openingsByVideo[key] || {}).length) {
-    const openings = currentOpenings(next, key);
+    const openings = currentOpenings(next, key, 'specified');
     for (const [id, signature] of Object.entries(next.openingsByVideo[key])) {
       if (signature !== checks[id] || signature !== openings?.get(id)) delete next.openingsByVideo[key][id];
     }

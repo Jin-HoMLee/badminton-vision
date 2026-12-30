@@ -357,6 +357,27 @@
     return clone(map[String(videoKey)]);
   }
 
+  function lookupSavedReview(state, key, scope) {
+    if (scope !== "active" && scope !== "specified") throw new TypeError("Choose active or specified video");
+    var saved = rallyReviewForVideo(state, key);
+    if (scope === "active" && (!(state.videoKey || state.videoUrl) ||
+        (state.videoKey && state.videoKey !== key) || (state.videoUrl && videoKeyForUrl(state.videoUrl) !== key))) {
+      return { status: "mismatched", present: Boolean(saved) };
+    }
+    if (!saved) return { status: "missing", present: false };
+    try {
+      // Unlike import, reading a saved review must never bind it to a fallback video.
+      var doc = root.BVRallyLabeler.normalizeDocument(saved);
+      if (!doc.source.videoKey || doc.source.videoKey !== key ||
+          (doc.source.videoUrl && videoKeyForUrl(doc.source.videoUrl) !== key)) {
+        return { status: "mismatched", present: true };
+      }
+      return { status: "usable", present: true, document: doc };
+    } catch (error) {
+      return { status: "invalid", present: true, error: error };
+    }
+  }
+
   function copySettings(settings) {
     var result = settings && typeof settings === "object" && !Array.isArray(settings) ? clone(settings) : {};
     result.rallyLabelerEnabled = Boolean(result.rallyLabelerEnabled);
@@ -1025,6 +1046,7 @@
     labelsForVideo: labelsForVideo,
     sourceProvenanceForVideo: sourceProvenanceForVideo,
     rallyReviewForVideo: rallyReviewForVideo,
+    lookupSavedReview: lookupSavedReview,
     PANEL_LAYOUT_KEYS: PANEL_LAYOUT_KEYS.slice(),
     PANEL_COLLAPSE_KEYS: PANEL_COLLAPSE_KEYS.slice(),
     panelLayoutsForVideo: panelLayoutsForVideo,

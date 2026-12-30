@@ -1,3 +1,4 @@
+import { reviewCases } from "./saved-review-cases.mjs";
 import { matchWorker } from "./match-worker.mjs";
 import rallyModel from "../src/rally-labeler.js";
 import assert from "node:assert/strict";
@@ -5168,3 +5169,25 @@ for (const [time, step] of [[0.05, "−0.1 s"], [89.95, "+0.1 s"]]) {
     assert.deepEqual(labels().map(row => [row.startSec, row.shot, row.player]), [[time, "Drive", "A"]]);
   });
 }
+
+// Saved review ownership: only a missing review permits automatic creation.
+test("saved review lookup protects the editor from overwriting blocked rallies", async () => {
+  const { broadcasts } = JSON.parse(await readFile("corpus/rally-review.json"));
+  const { broadcast: id, url: videoUrl, evidence } = broadcasts[0];
+  const videoKey = `youtube:${new URL(videoUrl).searchParams.get("v")}`;
+  const { window: reviewWindow } = JSON.parse(await readFile(`corpus/timelines/${id}.json`));
+  const doc = { source: { id, videoKey, videoUrl, reviewWindow }, intervals: evidence };
+  for (const [name, review] of reviewCases(doc)) {
+    const storedState = { videoKey, videoUrl, settings: { rallyLabelerEnabled: true }, rallyReviewsByVideo: review ? { [videoKey]: review } : {} };
+    const live = await createSession({ videoUrl, storedState, bundle: true });
+    live.video.duration = reviewWindow.end;
+    live.flushStorage();
+    const root = live.overlayRoot();
+    const blocked = name !== "usable" && name !== "missing";
+    assert.equal(/saved review.*different video/i.test(textOf(root)), blocked, name);
+    assert.equal(Boolean(buttonWithText(root, "Add missing rally")), !blocked, name);
+    const stored = live.storageWrites.at(-1).bvState.rallyReviewsByVideo[videoKey];
+    if (review) assert.deepEqual(structuredClone(stored), review, name);
+    else assert.equal(stored.intervals.length, 0);
+  }
+});
