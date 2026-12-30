@@ -159,10 +159,12 @@
     return true;
   }
   var matchSnapshots = new Map(), failedMatches = new Map(), pendingWrites = new Map();
-  var matchMaps = ["scoresByVideo", "manualLabelsByVideo", "labelUndoByVideo", "rallyReviewsByVideo", "matchVersions", "openingsByVideo", "matchFormatsByVideo", "sourceProvenanceByVideo", "rallyEstimateReceiptsByVideo"];
-  function matchSnapshot(key) {
-    return JSON.stringify([state.scoresByVideo, state.manualLabelsByVideo, state.rallyReviewsByVideo, state.labelUndoByVideo,
-      state.sourceProvenanceByVideo, state.rallyEstimateReceiptsByVideo, state.matchFormatsByVideo].map(function (map) { return map && map[key]; }));
+  var conversions = new Map();
+  var matchMaps = ["hitsByVideo", "scoresByVideo", "manualLabelsByVideo", "labelUndoByVideo", "rallyReviewsByVideo", "matchVersions", "openingsByVideo", "matchFormatsByVideo", "sourceProvenanceByVideo", "rallyEstimateReceiptsByVideo"];
+  function matchSnapshot(key, stateToSave) {
+    var snapshot = stateToSave || state;
+    return JSON.stringify([snapshot.hitsByVideo, snapshot.scoresByVideo, snapshot.manualLabelsByVideo, snapshot.rallyReviewsByVideo, snapshot.labelUndoByVideo,
+      snapshot.sourceProvenanceByVideo, snapshot.rallyEstimateReceiptsByVideo, snapshot.matchFormatsByVideo].map(function (map) { return map && map[key]; }));
   }
   function updateMatch(key, latest) {
     var saved = window.BVState.stateForVideo(latest, key);
@@ -173,8 +175,10 @@
       state[name] = map;
     });
     matchSnapshots.set(key, { data: matchSnapshot(key), checks: JSON.stringify(state.openingsByVideo[key] || {}) });
+    conversions.delete(key);
     failedMatches.delete(key);
     if (key !== activeVideoKey) return;
+    removedHit = null;
     scoreUndo = scoreForm = null;
     state.manualLabels = window.BVState.labelsForVideo(state, key);
     state.lastEdit = state.labelUndoByVideo[key] || null;
@@ -199,7 +203,7 @@
     var pending = pendingWrites.get(key);
     if (pending) {
       if (pending.version !== version || pending.checks !== JSON.stringify(latest.openingsByVideo?.[key] || {})) pending.external = latest;
-      else pending.external = null;
+      else { pending.external = null; pending.acknowledged = true; }
       return;
     }
     var checks = latest.openingsByVideo?.[key] || {};
@@ -209,7 +213,7 @@
       return;
     }
     if (failedMatches.has(key) && version === (state.matchVersions?.[key] || "") && JSON.stringify(checks) === matchSnapshots.get(key)?.checks) return;
-    if (failedMatches.has(key) || key === activeVideoKey && (rallyGesture || rallyBase || scoreForm && !scoreForm.find || evidenceDrafts.size || draft.dirty || Object.values(heldDrafts).some(function (item) { return item.draft.dirty; }))) {
+    if (failedMatches.has(key) || conversions.has(key) || key === activeVideoKey && (rallyGesture || rallyBase || scoreForm && !scoreForm.find || evidenceDrafts.size || draft.dirty || Object.values(heldDrafts).some(function (item) { return item.draft.dirty; }))) {
       failedMatches.set(key, { latest: latest });
       if (key === activeVideoKey) render();
       return;
@@ -223,7 +227,7 @@
     var copies = recoveryCopies.get(key) || [];
     copies.push(JSON.stringify({ videoKey: key, format: manualFormat, draft: draft,
       heldDrafts: heldDrafts, scores: scoreBook(), scoreForm: scoreForm, evidence: Object.fromEntries(evidenceDrafts), review: rallyDocument,
-      labels: state.manualLabels, source: state.sourceProvenanceByVideo?.[key] }, null, 2));
+      hits: hits(), labels: state.manualLabels, source: state.sourceProvenanceByVideo?.[key] }, null, 2));
     recoveryCopies.set(key, copies);
   }
   function saveNotice(body) {
@@ -250,7 +254,10 @@
           heldDrafts = {}; editingEventId = pendingShot = null; draft = newDraft();
           updateMatch(key, refresh);
         } else {
+          if (failedMatches.get(key) !== failure) return;
           failedMatches.delete(key);
+          if (conversions.has(key)) draft.saving = true;
+          render();
           guardedWrite(key, function (ok) {
             if (ok && failure.onSaved) failure.onSaved(true);
             if (ok && activeVideoKey === key) render();
@@ -266,9 +273,11 @@
       if (onSaved) pending.callbacks.push(onSaved);
       return;
     }
-    var data = matchSnapshot(key), prior = matchSnapshots.get(key);
+    var conversion = conversions.get(key);
+    var outgoing = conversion ? withConversion(state, key, conversion) : state;
+    var data = matchSnapshot(key, outgoing), prior = matchSnapshots.get(key);
     var checks = JSON.stringify(state.openingsByVideo?.[key] || {});
-    var message = { type: "STORE_MATCH", key: key, state: state };
+    var message = { type: "STORE_MATCH", key: key, state: outgoing };
     if (key && (!prior || data !== prior.data || checks !== prior.checks)) {
       message.previous = state.matchVersions?.[key] || "";
       message.version = crypto.randomUUID();
@@ -276,11 +285,27 @@
     }
     // Notifications may arrive before the reply. Only the worker's acknowledgement
     // advances the base of the next edit; failed writes can retry the same version.
-    var job = { version: message.version || state.matchVersions?.[key] || "", checks: checks, callbacks: [] };
+    var job = { dirty: Boolean(message.version), version: message.version || state.matchVersions?.[key] || "", checks: checks, callbacks: [] };
     pendingWrites.set(key, job);
-    function finish(ok) {
+    if (key === activeVideoKey) syncHitStatus();
+    function finish(ok, checked) {
+      // A lost reply can follow an actual commit. Reconcile its version before
+      // retrying or treating our own write as a conflict with another tab.
+      if (!ok && message.version && !job.acknowledged && !checked && !job.external && !extensionContextInvalidated) {
+        chrome.storage.local.get(["bvState"], function (result) {
+          if (result?.bvState && (result.bvState.matchVersions?.[key] || "") !== message.previous) receiveMatch(key, result.bvState);
+          finish(false, true);
+        });
+        return;
+      }
       pendingWrites.delete(key);
+      if (!ok && message.version && job.acknowledged) ok = true;
       if (ok) {
+        if (conversion) {
+          state = withConversion(state, key, conversion);
+          conversions.delete(key);
+          if (key === activeVideoKey) strokes = reviewStrokes();
+        }
         if (message.version) {
           state.matchVersions = Object.assign({}, state.matchVersions, { [key]: message.version });
           matchSnapshots.set(key, { data: data, checks: checks });
@@ -293,7 +318,7 @@
         failedMatches.set(key, failure);
         // A tab can miss a notification while suspended. Re-read before offering
         // a retry so an out-of-date version can be refreshed instead of looping.
-        if (!failure.latest && !chrome.runtime.lastError) chrome.storage.local.get(["bvState"], function (result) {
+        if (!checked && !failure.latest && !chrome.runtime.lastError) chrome.storage.local.get(["bvState"], function (result) {
           if (result?.bvState && failedMatches.get(key) === failure) receiveMatch(key, result.bvState);
         });
         if (key === activeVideoKey) { if (!extensionContextInvalidated) rallyNotice = null; importResult = null; render(); }
@@ -305,6 +330,7 @@
       }
       if (job.again && ok) guardedWrite(key, function (saved) { job.callbacks.forEach(function (cb) { cb(saved); }); });
       else job.callbacks.forEach(function (cb) { cb(false); });
+      if (key === activeVideoKey) syncHitStatus();
     }
     try { chrome.runtime.sendMessage(message, function (ok) { finish(!chrome.runtime.lastError && Boolean(ok)); }); }
     catch (error) { handleExtensionContextFailure(error); finish(false); }
@@ -320,11 +346,17 @@
     try {
       if (chrome.storage && chrome.storage.local) {
         if (chrome.runtime.id) { guardedWrite(key, onSaved); return true; }
-        chrome.storage.local.set({ bvState: state }, function () {
+        var conversion = conversions.get(key);
+        chrome.storage.local.set({ bvState: conversion ? withConversion(state, key, conversion) : state }, function () {
           try {
             var runtimeError = chrome.runtime && chrome.runtime.lastError;
             if (runtimeError) handleExtensionContextFailure(runtimeError);
           } catch (error) { runtimeError = error; handleExtensionContextFailure(error); }
+          if (conversion && !runtimeError) {
+            state = withConversion(state, key, conversion);
+            conversions.delete(key);
+            strokes = reviewStrokes();
+          }
           if (onSaved) onSaved(!runtimeError);
         });
       } else if (onSaved) onSaved(false);
@@ -1081,6 +1113,7 @@
     suggestion = null;
     draft = newDraft();
     thisRally = rightsOpen = dimensionsOpen = false;
+    removedHit = hitError = null;
     manualFormat = "Singles"; heldDrafts = {}; timelineOpen = undefined;
     scoreUndo = scoreForm = null; scoreRows = [];
     pendingShot = rallyBase = null; evidenceDrafts.clear(); detailsOpen = false;
@@ -2444,7 +2477,7 @@
     if (protectScoreDraft()) return false;
     if (rallySelectedId === String(id)) return true;
     if (rallyBase || rallyGesture || protectDraft()) return false;
-    if (editingEventId) { editingEventId = null; draft = newDraft(); }
+    if (editingEventId || draft.hitId) { editingEventId = null; draft = newDraft(); }
     rallySelectedId = String(id);
     return true;
   }
@@ -3063,6 +3096,7 @@
         mark.fill.style.width = (length || 9) + "px";
         mark.fill.textContent = length >= 32 && item.number ? item.number : "";
       });
+      drawHits(lane, range, scale, top, ends);
       remaining.forEach(function (id) {
         marks.get(id).remove();
         marks.delete(id);
@@ -3515,7 +3549,7 @@
   function protectHeldTarget(id) {
     var format = Object.keys(heldDrafts).find(function (name) {
       var other = heldDrafts[name].draft;
-      return other.dirty && other.eventId && other.eventId === String(id);
+      return other.dirty && (other.hitId || other.eventId) === String(id);
     });
     if (!format) return false;
     revealDraft("Save or cancel the edit in " + format + " first.");
@@ -3573,7 +3607,7 @@
     persist();
     render();
   }
-  function commitReviewEvent(record, previousSuggestion, operation, onSaved) {
+  function commitReviewEvent(record, previousSuggestion, operation, onSaved, hit) {
     if (!record || !record.eventId || !window.BVReview || protectHeldTarget(record.eventId)) return null;
     var previousStroke = strokes.find(function (stroke) { return String(stroke.eventId) === String(record.eventId); });
     var previousLabel = labelForEvent(record.eventId);
@@ -3584,7 +3618,6 @@
     }
     var normalized = window.BVReview.normalizeManualLabel(record, { now: editNow });
     if (!normalized) return null;
-    var nextLabels = window.BVReview.upsert(state.manualLabels, normalized);
     var edit = {
       eventId: normalized.eventId,
       operation: operation || (previousLabel ? "update" : "create"),
@@ -3594,7 +3627,13 @@
       previousLabel: previousLabel ? window.BVReview.clone(previousLabel) : null,
       previousSuggestion: previousSuggestion ? window.BVReview.clone(previousSuggestion) : null
     };
-    state = window.BVState.reduceExtensionState(state, { type: "SET_REVIEW_LABELS", videoKey: activeVideoKey, labels: nextLabels, lastEdit: edit });
+    if (hit) {
+      edit.hit = hit;
+      conversions.set(activeVideoKey, { edit: edit, label: normalized });
+    } else {
+      var nextLabels = window.BVReview.upsert(state.manualLabels, normalized);
+      state = window.BVState.reduceExtensionState(state, { type: "SET_REVIEW_LABELS", videoKey: activeVideoKey, labels: nextLabels, lastEdit: edit });
+    }
     strokes = reviewStrokes();
     persist(onSaved);
     return normalized;
@@ -3881,7 +3920,7 @@
     var activeSuggestion = availableSuggestion();
     var saveLabel = draft.shot || (activeSuggestion && activeSuggestion.shot);
     var windowLabel = panel.querySelector("[data-bso-label-window]");
-    if (rallyDocument && draft.shot) {
+    if (rallyDocument && draft.shot && !draft.hitId) {
       var list = panel.querySelector(".bv-shot-list");
       if (list) { list.replaceChildren(); manualList(list); }
       var lane = panel.querySelector(".bv-shot-lane");
@@ -3918,7 +3957,7 @@
       if (save.textContent !== actionLabel) save.replaceChildren(ui.icon("check"), document.createTextNode(actionLabel));
     }
     panel.setAttribute("data-bso-label-mode", editingEventId ? "edit" : "create");
-    panel.setAttribute("data-bso-draft-state", saveLabel ? "dirty" : "ready");
+    panel.setAttribute("data-bso-draft-state", draft.dirty ? "dirty" : "ready");
     refreshLabelingClock();
     return true;
   }
@@ -3985,7 +4024,7 @@
       var row = rows.find(function (item) { return item.rally_id === id; });
       if (!row) return;
       var group = api.groupLabels([row], records).groups[0];
-      if (api.opening(group, key, checks).confirmed) valid[id] = checks[id];
+      if (api.opening(group, key, checks, state.hitsByVideo[key]).confirmed) valid[id] = checks[id];
     });
     state.openingsByVideo = Object.assign({}, state.openingsByVideo, { [key]: valid });
   }
@@ -4250,6 +4289,7 @@
         var saved = labelForEvent(draft.eventId);
         if (saved || held.saved) draft = newDraft(saved);
       }
+      if (draft.hitId && !draft.dirty) draft = hitDraft(selectedHit());
       editingEventId = draft.eventId;
       state.matchFormatsByVideo = Object.assign({}, state.matchFormatsByVideo, { [activeVideoKey]: format });
       persist();
@@ -4291,7 +4331,7 @@
     }
     var cacheKey = doc || shotCache;
     var cached = shotCache.views.get(cacheKey) || {};
-    var pending = preview && draft.dirty && draft.shot;
+    var pending = preview && !draft.hitId && draft.dirty && draft.shot;
     var signature = pending && JSON.stringify([editingEventId, draft.shot, draft.start, draft.end, draft.playerId]);
     if (!pending && cached.saved) return cached.saved;
     if (pending && signature === cached.signature) return cached.preview;
@@ -4313,7 +4353,7 @@
     return byId;
   }
   function canSwitchShot(label) {
-    if (!label || failedMatches.has(activeVideoKey) || protectHeldTarget(label.eventId)) return false;
+    if (!label || draft.saving || failedMatches.has(activeVideoKey) || protectHeldTarget(label.eventId)) return false;
     var item = shotView(rallyDocument).get(label.eventId);
     if (rallyGesture || rallyBase && item?.rally && item.rally !== rallySelectedId) {
       revealDraft("Save or cancel the timing preview first.");
@@ -4339,6 +4379,195 @@
     var end = item.until == null ? item.record.endSec : item.until;
     return formatMediaTime(item.record.startSec) + (end == null ? "" : " – " + formatMediaTime(end));
   }
+  var removedHit, hitError;
+  function hits() { return state.hitsByVideo[activeVideoKey] || []; }
+  function selectedHit() { return hits().find(function (hit) { return hit.id === draft.hitId; }); }
+  function compareHits(a, b) { return a.timeMs - b.timeMs || a.order - b.order; }
+  function visibleHits() {
+    var selected = thisRally && rallyApi.shotRows(rallyBase || rallyGesture?.base || rallyDocument, false).find(function (row) { return row.rally_id === rallySelectedId; });
+    return hits().filter(function (hit) {
+      return !thisRally || selected && hit.timeMs >= Math.round(selected.start_sec * 1000) && hit.timeMs < Math.round(selected.end_sec * 1000);
+    }).sort(compareHits);
+  }
+  function hitConflict(hit) {
+    return hits().some(function (other) { return other.id !== hit.id && other.timeMs === hit.timeMs; }) ||
+      state.manualLabels.some(function (label) { return label.startSec != null && Math.round(label.startSec * 1000) === hit.timeMs; });
+  }
+  // Project the conversion into the outgoing snapshot only. Until acknowledgement
+  // the feed, exports and draft must still see an unlabelled contact. Apply the
+  // same identity change to the live state, not the snapshot, to retain later taps.
+  function withConversion(base, key, conversion) {
+    var labels = window.BVReview.upsert(base.manualLabelsByVideo[key], conversion.label);
+    var next = Object.assign({}, base, {
+      hitsByVideo: Object.assign({}, base.hitsByVideo, { [key]: base.hitsByVideo[key].filter(function (hit) { return hit.id !== conversion.edit.hit.id; }) }),
+      manualLabelsByVideo: Object.assign({}, base.manualLabelsByVideo, { [key]: labels }),
+      labelUndoByVideo: Object.assign({}, base.labelUndoByVideo, { [key]: conversion.edit })
+    });
+    if (base.videoKey === key) { next.manualLabels = window.BVState.labelsForVideo(next, key); next.lastEdit = conversion.edit; }
+    return next;
+  }
+  function setHits(items) {
+    state.hitsByVideo = Object.assign({}, state.hitsByVideo, { [activeVideoKey]: items });
+    hitError = null;
+    persist();
+  }
+  function markHit() {
+    if (!state.labeling || state.seeding || failedMatches.has(activeVideoKey)) return;
+    var time = video?.currentTime;
+    if (!activeVideoKey || state.stale || currentVideoKey() !== activeVideoKey || !video || video !== document.querySelector("video") ||
+        video.isConnected === false || !video.readyState || video.seeking || !Number.isFinite(time) || time < 0 || time > video.duration) {
+      hitError = "Check video"; syncHitStatus(); return;
+    }
+    var order = hits().reduce(function (n, item) { return Math.max(n, item.order); }, Math.max(removedHit?.order || 0, state.lastEdit?.hit?.order || 0));
+    var hit = { id: crypto.randomUUID() + ":" + (order + 1), timeMs: Math.round(time * 1000), order: order + 1 };
+    setHits(hits().concat(hit));
+    syncHitStatus();
+    var panel = root.querySelector(".bv-label-panel");
+    var list = panel?.querySelector(".bv-shot-list");
+    if (list) {
+      var focused = shadow.activeElement;
+      var scroll = list.querySelector(".bv-feed")?.scrollTop || 0;
+      list.replaceChildren(); manualList(list);
+      var feed = list.querySelector(".bv-feed");
+      if (feed) feed.scrollTop = scroll;
+      panel.querySelector(".bv-shot-lane")?.redraw();
+      if (selectedHit()) {
+        syncChoices(panel, draft.shot);
+        var warning = panel.querySelector("[data-hit-tie]");
+        if (warning) warning.hidden = !hitConflict(selectedHit());
+      }
+      if (focused && !panel.contains(focused)) {
+        var attr = ["data-hit-id", "data-hit-mark", "data-bso-event-id"].find(function (name) { return focused.getAttribute(name); });
+        var target = attr && Array.from(panel.querySelectorAll("[" + attr + "]")).find(function (node) { return node.getAttribute(attr) === focused.getAttribute(attr); });
+        (target || panel).focus({ preventScroll: true });
+      }
+    }
+  }
+  function syncHitStatus(panel) {
+    panel = panel || root?.querySelector(".bv-label-panel");
+    var status = panel?.querySelector(".bv-hit-status");
+    if (!status) return;
+    var failed = failedMatches.has(activeVideoKey), saving = pendingWrites.has(activeVideoKey);
+    var review = panel.querySelector("[data-review-hits]");
+    var count = hits().length;
+    status.textContent = count + " to label\n" + (failed ? "Not saved" : hitError || (saving ? "Saving…" : count ? "Saved" : ""));
+    review.textContent = failed ? "Recover" : "Label hits";
+    review.disabled = !failed && !count;
+    panel.querySelector("[data-mark-hit]").disabled = failed;
+  }
+  function hitHeader() {
+    var mark = ui.button("Mark hit", { icon: "racket", variant: "primary", size: "sm", onClick: markHit, ariaLabel: "Mark hit" });
+    mark.appendChild(ui.kbd("H"));
+    mark.addEventListener("keydown", function (event) {
+      if (event.key === "Enter" && event.repeat) event.preventDefault();
+    });
+    mark.setAttribute("data-mark-hit", "true");
+    mark.setAttribute("aria-keyshortcuts", "H");
+    var review = ui.button("Label hits", { size: "sm", onClick: function () {
+      if (panelCollapsed("manual")) togglePanelCollapsed("manual", false);
+      if (failedMatches.has(activeVideoKey)) { root.querySelector(".bv-save-recovery")?.querySelector("button")?.focus(); return; }
+      if (!visibleHits().length) thisRally = false;
+      selectHit(visibleHits()[0]);
+    } });
+    review.setAttribute("data-review-hits", "true");
+    return ui.el("div", { className: "bv-hit-header", onClick: function (event) { event.stopPropagation(); } }, [mark,
+      ui.el("span", { className: "bv-hit-status", role: "status" }), review]);
+  }
+  function hitDraft(hit) {
+    if (!hit) return newDraft();
+    var value = newDraft({ startSec: hit.timeMs / 1000 });
+    value.hitId = hit.id;
+    return value;
+  }
+  function switchTarget(target) {
+    if (target.hit) selectHit(hits().find(function (hit) { return hit.id === target.hit; }));
+    else if (labelForEvent(target)) selectShot(labelForEvent(target));
+    else render();
+  }
+  function selectHit(hit) {
+    if (!hit || draft.saving || failedMatches.has(activeVideoKey) || protectScoreDraft() || protectHeldTarget(hit.id)) return;
+    if (thisRally && !visibleHits().some(function (item) { return item.id === hit.id; })) thisRally = false;
+    if (draft.dirty && draft.hitId !== hit.id) {
+      pendingShot = { hit: hit.id }; render(); root.querySelector("[data-switch-shot]")?.focus(); return;
+    }
+    if (!draft.dirty) {
+      editingEventId = pendingShot = null;
+      draft = hitDraft(hit);
+    }
+    render();
+    root.querySelector(".bv-edit-bar")?.scrollIntoView?.({ block: "nearest" });
+  }
+  function hitRow(hit) {
+    var text = rallyApi.formatSeconds(hit.timeMs / 1000);
+    var row = ui.button(text + (hitConflict(hit) ? "  Same time · To label" : "  To label"), {
+      icon: "clock", size: "sm", variant: "ghost", pressed: draft.hitId === hit.id, onClick: function () { selectHit(hit); }
+    });
+    row.setAttribute("data-hit-id", hit.id);
+    return row;
+  }
+  function drawHits(lane, range, scale, top, ends) {
+    lane.querySelectorAll("[data-hit-mark]").forEach(function (node) { node.remove(); });
+    visibleHits().forEach(function (hit) {
+      var time = hit.timeMs / 1000;
+      if (time < range.startSec || time >= range.endSec) return;
+      var x = (time - range.startSec) * scale, row = 0;
+      while (ends[row] > x) row++;
+      ends[row] = x + 24;
+      var mark = ui.el("button", { type: "button", className: "bv-shot-mark", "data-hit-mark": hit.id,
+        "aria-pressed": String(hit.id === draft.hitId), "aria-label": rallyApi.formatSeconds(time) + " To label",
+        style: { left: x + "px", top: top + row * 34 + "px", width: "24px" },
+        onPointerdown: function (event) { event.stopPropagation(); },
+        onClick: function (event) { event.stopPropagation(); selectHit(hit); }
+      }, [ui.el("span", { className: "dot pending", style: { width: "10px" } })]);
+      lane.appendChild(mark);
+    });
+  }
+  function removeHit(hit) {
+    if (!hit || draft.saving || failedMatches.has(activeVideoKey) || protectHeldTarget(hit.id)) return;
+    if (draft.hitId === hit.id) {
+      if (protectDraft()) return;
+      draft = newDraft(); pendingShot = null;
+    }
+    removedHit = hit;
+    setHits(hits().filter(function (other) { return other.id !== hit.id; }));
+    render();
+  }
+  function hitActions(body) {
+    var latest = hits().reduce(function (last, hit) { return !last || hit.order > last.order ? hit : last; }, null);
+    body.appendChild(ui.el("div", { className: "bv-rally-toolbar" }, [
+      latest ? ui.button("Undo hit", { icon: "undo", size: "sm", title: rallyApi.formatSeconds(latest.timeMs / 1000), onClick: function () { removeHit(latest); } }) : null,
+      removedHit ? ui.button("Restore hit", { icon: "redo", size: "sm", onClick: function () {
+        if (!removedHit || failedMatches.has(activeVideoKey)) return;
+        var restored = removedHit; removedHit = null;
+        setHits(hits().concat(restored)); render();
+      } }) : null
+    ]));
+  }
+  function changeHitTime(seconds) {
+    var hit = selectedHit();
+    if (!hit || draft.saving || failedMatches.has(activeVideoKey)) return;
+    if (!Number.isFinite(seconds) || seconds < 0 || seconds > video?.duration) {
+      root.querySelector('[aria-label="Hit time"]').value = rallyApi.formatSeconds(hit.timeMs / 1000);
+      revealDraft("Time unchanged. Enter a time in this video."); return;
+    }
+    var updated = Object.assign({}, hit, { timeMs: Math.round(seconds * 1000) });
+    draft.start = formatMediaTime(updated.timeMs / 1000);
+    setHits(hits().map(function (other) { return other.id === hit.id ? updated : other; }));
+    render();
+  }
+  function hitControls(form, hit) {
+    var time = hit.timeMs / 1000;
+    var input = ui.el("input", { type: "text", "aria-label": "Hit time", onChange: function () { changeHitTime(rallyApi.parseSeconds(input.value)); },
+      onKeydown: function (event) { if (event.key === "Enter") { event.preventDefault(); input.blur(); } } });
+    input.value = rallyApi.formatSeconds(time);
+    form.appendChild(ui.el("div", { className: "bv-rally-toolbar bv-hit-time" }, [
+      ui.button("−0.1 s", { size: "sm", onClick: function () { changeHitTime(time - .1); } }), input,
+      ui.button("+0.1 s", { size: "sm", onClick: function () { changeHitTime(time + .1); } }),
+      ui.button("Remove hit", { icon: "x", size: "sm", onClick: function () { removeHit(hit); } })
+    ]));
+    form.appendChild(ui.el("span", { role: "alert", "data-hit-tie": "true", hidden: !hitConflict(hit) }, ["Same time as another contact. Change the time or remove the hit."]));
+  }
+
   function manualList(body) {
     var view = shotView(rallyDocument, true);
     var original = rallyBase || rallyGesture || draft.dirty ? shotView(rallyBase || rallyGesture?.base || rallyDocument) : view;
@@ -4347,6 +4576,10 @@
       thisRally = mode === "This rally"; render();
     }, true) : null]));
     var feed = ui.el("div", { className: "bv-feed" });
+    var pendingHits = visibleHits(), index = 0;
+    function appendHits(until) {
+      while (index < pendingHits.length && pendingHits[index].timeMs <= until) feed.appendChild(hitRow(pendingHits[index++]));
+    }
     state.manualLabels.slice().sort(function (a, b) {
       return (view.get(a.eventId)?.record.startSec ?? Infinity) - (view.get(b.eventId)?.record.startSec ?? Infinity);
     }).forEach(function (label, i) {
@@ -4357,19 +4590,22 @@
       if (item && item.record.startSec != null) row.time = shotTimes(item);
       if (excluded) row.time += " · Outside " + prior.rally;
       else if (!item || !item.rally) row.time += " · Not grouped";
+      appendHits(Math.round((item?.record.startSec ?? Infinity) * 1000));
       feed.appendChild(ui.strokeFeedItem(row, function () { selectShot(label); }));
     });
-    if (state.manualLabels.length) body.appendChild(ui.el("div", { className: "bv-manual-saved", "aria-label": "Saved labels for this video" }, [feed]));
+    appendHits(Infinity);
+    if (hits().length || removedHit) hitActions(body);
+    if (state.manualLabels.length || pendingHits.length) body.appendChild(ui.el("div", { className: "bv-manual-saved", "aria-label": "Shots and hits for this video" }, [feed]));
     if (pendingShot) {
       function switchTo(save) {
         var id = pendingShot;
-        if (!canSwitchShot(labelForEvent(id))) return;
+        if (!id.hit && !canSwitchShot(labelForEvent(id))) return;
         if (save) return saveManual(draft.shot, true);
         pendingShot = null; draft = newDraft(); editingEventId = null;
-        if (labelForEvent(id)) selectShot(labelForEvent(id)); else render();
+        switchTarget(id);
       }
       body.appendChild(ui.el("div", { className: "bv-rally-toolbar", "data-switch-shot": "true", tabindex: "-1" }, [
-        ui.button("Save and switch", { disabled: !draft.shot, onClick: function () { switchTo(true); } }),
+        ui.button(draft.hitId ? "Save label and switch" : "Save and switch", { disabled: !draft.shot, onClick: function () { switchTo(true); } }),
         ui.button("Discard and switch", { onClick: function () { switchTo(false); } }),
         ui.button("Keep editing", { onClick: function () { pendingShot = null; render(); } })
       ]));
@@ -4404,16 +4640,22 @@
       box.replaceChildren(playerPicker(choices.ids));
     }
     var save = panel.querySelector("[data-bso-label-save]");
-    save.disabled = !saveLabel;
+    save.disabled = !saveLabel || Boolean(draft.hitId && (!selectedHit() || hitConflict(selectedHit())));
     if (draft.dirty && !draft.shot) panel.querySelector("[data-pending]").textContent = "Choose a shot or Cancel.";
     var hint = panel.querySelector(".bv-manual-suggestion");
     if (hint) hint.hidden = Boolean(draft.dirty);
   }
   function manualPanel() {
     fileMenu = null;
-    var panel = ui.panel("Match editor", { layoutId: "manual", icon: "racket", mediaTime: state.time, className: "bv-label-panel bv-overlay-label", bodyStyle: { flex: "1" }, collapsed: panelCollapsed("manual"), onToggleCollapse: function (value) { togglePanelCollapsed("manual", value); }, actions: [ui.button("Match summary", { size: "sm", icon: "table", onClick: openSummary }), ui.iconButton("x", "Close manual labeling", { size: "sm", onClick: closeLabeling })] }, []);
+    var panel = ui.panel("Match editor", {
+      layoutId: "manual", icon: "racket", mediaTime: state.time, className: "bv-label-panel bv-overlay-label", bodyStyle: { flex: "1" },
+      collapsed: panelCollapsed("manual"), onToggleCollapse: function (value) { togglePanelCollapsed("manual", value); },
+      actions: [hitHeader(), ui.iconButton("table", "Match summary", { size: "sm", onClick: openSummary }),
+        ui.iconButton("x", "Close manual labeling", { size: "sm", onClick: closeLabeling })]
+    }, []);
     panel.tabIndex = 0;
     panel.setAttribute("data-video", activeVideoKey);
+    syncHitStatus(panel);
     panel.setAttribute("data-bso-media-time", state.time || "");
     var body = panel.querySelector(".bv-panel-body");
     // A collapsed panel renders only its header bar; the form is rebuilt when
@@ -4437,14 +4679,16 @@
       var saveButton = ui.button(saveActionLabel, { icon: "check", variant: "primary", size: "sm", disabled: !saveLabel, onClick: saveDraft });
       saveButton.setAttribute("data-bso-label-save", "true");
       panel.setAttribute("data-bso-label-mode", editingEventId ? "edit" : "create");
-      panel.setAttribute("data-bso-draft-state", saveLabel ? "dirty" : "ready");
+      panel.setAttribute("data-bso-draft-state", draft.dirty ? "dirty" : "ready");
       form.appendChild(ui.el("div", { className: "bv-edit-bar" }, [ui.el("strong", { "data-pending": "true", role: "status" }), saveButton,
         ui.button("Cancel", { variant: "ghost", size: "sm", onClick: function () {
           pendingShot = null;
+          if (draft.hitId && draft.dirty) { draft = hitDraft(selectedHit()); render(); return; }
           if (!draft.dirty) editingEventId = null;
           draft = newDraft(editingEventId && labelForEvent(editingEventId)); render();
         } })]));
-      form.appendChild(ui.el("div", { className: "bv-segment-window" }, [ui.el("span", { className: "bv-mono", "data-bso-label-window": "true" }, [(draft.start || "current timestamp") + " → " + (draft.end || "—")]), ui.el("span", { className: "bv-segment-controls" }, [ui.button("Start", { icon: "interval-start", variant: "ghost", size: "sm", disabled: currentMediaTimestamp() == null, onClick: function () { if (currentMediaTimestamp() != null) draft.start = formatMediaTime(currentMediaTimestamp()); syncManualDraft(); } }), ui.button("End", { icon: "interval-end", variant: "ghost", size: "sm", disabled: currentMediaTimestamp() == null, onClick: function () { if (currentMediaTimestamp() != null) draft.end = formatMediaTime(currentMediaTimestamp()); syncManualDraft(); } })]) ]));
+      if (selectedHit()) hitControls(form, selectedHit());
+      form.appendChild(ui.el("div", { className: "bv-segment-window" }, [ui.el("span", { className: "bv-mono", "data-bso-label-window": "true" }, [(draft.start || "current timestamp") + " → " + (draft.end || "—")]), ui.el("span", { className: "bv-segment-controls" }, [ui.button("Start", { icon: "interval-start", variant: "ghost", size: "sm", disabled: currentMediaTimestamp() == null, onClick: function () { if (draft.hitId) return changeHitTime(currentMediaTimestamp()); if (currentMediaTimestamp() != null) draft.start = formatMediaTime(currentMediaTimestamp()); syncManualDraft(); } }), ui.button("End", { icon: "interval-end", variant: "ghost", size: "sm", disabled: currentMediaTimestamp() == null, onClick: function () { if (currentMediaTimestamp() != null) draft.end = formatMediaTime(currentMediaTimestamp()); syncManualDraft(); } })]) ]));
       if (activeSuggestion) form.appendChild(ui.el("div", { className: "bv-manual-suggestion" }, [ui.badge("auto suggestion", "warn"), ui.el("span", { className: "bv-feed-shot" + (draft.shot ? " replaced" : "") }, [activeSuggestion.shot]), ui.confidence(activeSuggestion.confidence, { showWord: true }), ui.el("span", { style: { marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: "var(--sp-2)", font: "var(--type-ui-sm)", color: "var(--text-faint)" } }, ["accept", ui.kbd("↵", true)])]));
       form.appendChild(picker(activeSuggestion));
       form.appendChild(ui.el("span", { className: "bv-field-label", "data-hitter": "true" }));
@@ -4472,13 +4716,11 @@
       syncPicker(panel);
       syncChoices(panel, saveLabel);
     }
-    setTimeout(function () {
-      if (panel.isConnected && state.labeling && root && root.querySelector(".bv-label-panel") === panel && !panel.contains(shadow.activeElement)) panel.focus();
-    }, 0);
+
     return panel;
   }
   function availableSuggestion() {
-    return !draft.dirty && !thisRally && state.enabled && suggestion;
+    return !draft.hitId && !draft.dirty && !thisRally && state.enabled && suggestion;
   }
   function saveDraft() {
     if (draft.shot) saveManual(draft.shot);
@@ -4487,15 +4729,21 @@
   function saveManual(shot, switchAfter) {
     if (!shot || !window.BVReview) return;
     if (draft.saving || failedMatches.has(activeVideoKey)) return;
-    var activeSuggestion = state.enabled && !editingEventId && !thisRally ? suggestion : null;
+    var hit = selectedHit();
+    if (draft.hitId && (!hit || hitConflict(hit) || protectHeldTarget(hit.id))) return;
+    var activeSuggestion = !hit && state.enabled && !editingEventId && !thisRally ? suggestion : null;
     var existing = editingEventId ? labelForEvent(editingEventId) : null;
-    var startSec = window.BVReview.mediaSeconds(draft.start);
+    var startSec = hit ? hit.timeMs / 1000 : window.BVReview.mediaSeconds(draft.start);
     var endSec = window.BVReview.mediaSeconds(draft.end);
     if (startSec == null) startSec = currentMediaTimestamp();
-    var eventId = editingEventId || (activeSuggestion && activeSuggestion.eventId) || window.BVState.createManualEventId(activeVideoKey, startSec, state.manualLabels);
+    var eventId = editingEventId || (activeSuggestion && activeSuggestion.eventId);
+    if (!eventId) {
+      var reserved = hit ? (state.manualLabelsByVideo[activeVideoKey] || []).concat(strokes, suggestion || []) : state.manualLabels;
+      eventId = window.BVState.createManualEventId(activeVideoKey, startSec, reserved);
+    }
     var record = {
       eventId: eventId,
-      rallyId: activeSuggestion ? activeSuggestion.rallyId : draft.rallyId != null ? draft.rallyId : existing && existing.rallyId != null ? existing.rallyId : state.rally,
+      rallyId: hit ? null : activeSuggestion ? activeSuggestion.rallyId : draft.rallyId != null ? draft.rallyId : existing && existing.rallyId != null ? existing.rallyId : state.rally,
       sequence: draft.sequence || (strokes.find(function (stroke) { return String(stroke.eventId) === String(eventId); }) || {}).sequence || strokes.length + 1,
       shot: shot,
       time: startSec == null ? draft.start : formatMediaTime(startSec),
@@ -4541,9 +4789,17 @@
       if (activeSuggestion) suggestion = null;
       editingEventId = null;
       draft = newDraft();
-      if (switchAfter && canSwitchShot(labelForEvent(target))) selectShot(labelForEvent(target));
-      else render();
-    });
+      if (switchAfter && target) switchTarget(target);
+      else if (hit) {
+        var ordered = visibleHits();
+        var next = ordered.find(function (item) { return compareHits(item, hit) > 0; }) || ordered[0];
+        if (next && !scoreForm && !Object.values(heldDrafts).some(function (item) { return item.draft.dirty && item.draft.hitId === next.id; })) selectHit(next);
+        else render();
+      } else {
+        if (existing) { editingEventId = eventId; draft = newDraft(labelForEvent(eventId)); }
+        render();
+      }
+    }, hit);
     if (!saved) { submitted.saving = false; if (form) form.inert = false; }
   }
   function deleteExistingLabel() {
@@ -4579,6 +4835,20 @@
   function isInteractiveTarget(target) {
     var tag = target && target.tagName ? target.tagName.toLowerCase() : "";
     return tag === "input" || tag === "textarea" || tag === "select" || tag === "button" || tag === "a" || target && target.isContentEditable || target && target.getAttribute && target.getAttribute("role") === "button";
+  }
+  function handleHitShortcut(event) {
+    if (String(event.key).toLowerCase() !== "h") return;
+    var editor = root?.querySelector(".bv-label-panel");
+    var focus = shadow?.activeElement;
+    var bounds = editor?.getBoundingClientRect();
+    if (!state.labeling || state.seeding || !editor || !focus || !editor.contains(focus) || !bounds.width || !bounds.height ||
+        bounds.bottom <= 0 || bounds.right <= 0 || bounds.left >= window.innerWidth || bounds.top >= window.innerHeight ||
+        document.hasFocus && !document.hasFocus() ||
+        host.style.display === "none" || document.hidden || fileMenu || overlayMenuOpen || rightsOpen ||
+        focus.isContentEditable || /^(INPUT|TEXTAREA|SELECT|SUMMARY)$/.test(focus.tagName) || focus.closest?.('[role="menu"]') ||
+        event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented) return;
+    event.preventDefault(); event.stopPropagation?.();
+    if (!event.repeat) markHit();
   }
   function handleKeyboardShortcuts(event) {
     var key = String(event.key || "").toLowerCase();
@@ -4637,8 +4907,9 @@
       event.preventDefault();
       chooseFamily(window.BVAnalysis.families[Number(key) - 1], key === "1");
     } else if (key === "s") {
-      draft.start = formatMediaTime(currentMediaTimestamp());
       event.preventDefault();
+      if (draft.hitId) return changeHitTime(currentMediaTimestamp());
+      draft.start = formatMediaTime(currentMediaTimestamp());
       syncManualDraft();
     } else if (key === "e") {
       if (shotView(rallyDocument, true).get(editingEventId)?.link) { event.preventDefault(); return; }
@@ -4661,11 +4932,12 @@
     // Structural state updates replace the panel DOM. Never leave a pointer
     // gesture attached to a retired node or let it write stale geometry.
     var oldEditor = root.querySelector(".bv-label-panel");
+    var previousBounds = oldEditor && oldEditor.getAttribute("data-video") === activeVideoKey && oldEditor.style;
     var oldBody = oldEditor && oldEditor.querySelector(".bv-panel-body");
     var oldList = oldEditor && oldEditor.querySelector(".bv-feed");
     var bodyScroll = oldBody && oldBody.scrollTop, listScroll = oldList && oldList.scrollTop;
     var active = shadow.activeElement;
-    var focusKey = active && oldEditor && oldEditor.contains(active) && ["data-bso-event-id", "data-shot-id", "data-bso-shot", "data-step", "aria-label", "data-action"].find(function (name) { return active.getAttribute(name); });
+    var focusKey = active && oldEditor && oldEditor.contains(active) && ["data-bso-event-id", "data-hit-id", "data-hit-mark", "data-shot-id", "data-bso-shot", "data-step", "aria-label", "data-action"].find(function (name) { return active.getAttribute(name); });
     captureRallyPanelScroll();
     clearPanelGesture();
     clearRallyGesture(true);
@@ -4695,7 +4967,15 @@
       if (rallyLabelerEnabled()) root.appendChild(rallyLabelerPanel());
       // On a small player the review occupies the entire overlay. Keep the
       // Match editor and its close button above the separate review panel.
-      if (state.labeling && !state.seeding) root.appendChild(manualPanel());
+      if (state.labeling && !state.seeding) {
+        var manual = manualPanel();
+        // A newly mounted header would otherwise measure the CSS default again
+        // and move under a stationary pointer when the body disappears.
+        if (previousBounds && !state.panelLayouts?.manual && previousBounds.width) {
+          Object.assign(manual.style, { left: previousBounds.left, top: previousBounds.top, width: previousBounds.width, right: "auto" });
+        }
+        root.appendChild(manual);
+      }
     }
     // Append houghCanvas at root level for proper z-index layering (above seed-layer background but below seed-points/card)
     if (houghCanvas) root.appendChild(houghCanvas);
@@ -4715,6 +4995,7 @@
         if (target) target.focus({ preventScroll: true });
       }
     }
+    if (editor && (!oldEditor || oldEditor.contains(active)) && !editor.contains(shadow.activeElement)) editor.focus({ preventScroll: true });
   }
   function applyStoredState(nextState) {
     clearRallyGesture(true);
@@ -4913,6 +5194,13 @@
     });
     document.addEventListener("pointerdown", dismissFileMenu, true);
     document.addEventListener("focusin", dismissFileMenu, true);
+    window.addEventListener("beforeunload", function (event) {
+      if (!failedMatches.size && !Array.from(pendingWrites).some(function (entry) {
+        return entry[1].dirty || entry[1].again && matchSnapshot(entry[0]) !== matchSnapshots.get(entry[0])?.data;
+      })) return;
+      event.preventDefault(); event.returnValue = "";
+    });
+    window.addEventListener("keydown", handleHitShortcut, true);
     window.addEventListener("keydown", handleKeyboardShortcuts);
     // Pointer capture covers normal browsers; the window listeners keep a
     // gesture alive in embedded/recovery DOMs that do not implement capture.

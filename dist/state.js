@@ -16,6 +16,7 @@
     // manualLabels is the active-video compatibility projection. The durable
     // source of truth is manualLabelsByVideo below.
     manualLabels: [],
+    hitsByVideo: {},
     manualLabelsByVideo: {},
     labelUndoByVideo: {},
     manualLabelsVersion: LABEL_STORE_VERSION,
@@ -719,6 +720,18 @@
     }
     var labelOptions = options || {};
     var mapSource = raw.manualLabelsByVideo || raw.labelsByVideo || (raw.manualLabelStore && raw.manualLabelStore.videos) || {};
+    value.hitsByVideo = Object.create(null);
+    Object.entries(raw.hitsByVideo || {}).forEach(function (entry) {
+      var seen = new Set(), hits = [];
+      if (!Array.isArray(entry[1])) return;
+      entry[1].forEach(function (hit) {
+        if (!hit || typeof hit.id !== "string" || !hit.id || seen.has(hit.id) ||
+            !Number.isSafeInteger(hit.timeMs) || hit.timeMs < 0 || !Number.isSafeInteger(hit.order) || hit.order < 0) return;
+        seen.add(hit.id);
+        hits.push({ id: hit.id, timeMs: hit.timeMs, order: hit.order });
+      });
+      value.hitsByVideo[entry[0]] = hits;
+    });
     value.manualLabelsByVideo = copyLabelMap(mapSource, labelOptions);
     value.labelUndoByVideo = copyUndoMap(raw.labelUndoByVideo);
     if (raw.videoKey != null && raw.lastEdit && !value.labelUndoByVideo[String(raw.videoKey)]) value.labelUndoByVideo[String(raw.videoKey)] = copyEdit(raw.lastEdit);
@@ -970,6 +983,9 @@
         var undoKey = action.videoKey != null ? String(action.videoKey) : current.videoKey;
         var undoEdit = action.edit || current.lastEdit || (undoKey && current.labelUndoByVideo[undoKey]);
         var undoResult = action.labels ? copyRecords(action.labels) : undoLabels(current.manualLabels, undoEdit);
+        var restored = undoEdit && undoEdit.hit;
+        var hits = current.hitsByVideo[undoKey] || [];
+        if (restored && !hits.some(function (hit) { return hit.id === restored.id; })) current.hitsByVideo[undoKey] = hits.concat(restored);
         var undoMap = copyLabelMap(current.manualLabelsByVideo);
         var undoHistory = copyUndoMap(current.labelUndoByVideo);
         if (undoKey) { replaceProjection(undoMap, undoKey, undoResult); delete undoHistory[undoKey]; }

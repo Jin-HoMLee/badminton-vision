@@ -402,18 +402,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 // Chrome storage has no compare-and-set. All writers of bvState share this queue;
 // a popup snapshot never owns the editor's per-video data.
-const matchFields = ['manualLabelsByVideo', 'labelUndoByVideo', 'sourceProvenanceByVideo',
+const matchFields = ['hitsByVideo', 'manualLabelsByVideo', 'labelUndoByVideo', 'sourceProvenanceByVideo',
   'rallyReviewsByVideo', 'scoresByVideo', 'rallyEstimateReceiptsByVideo', 'matchFormatsByVideo', 'openingsByVideo'];
 let writes = Promise.resolve();
-function currentOpening(raw, key, id) {
+function currentOpenings(raw, key) {
   const matches = item => (!item.videoKey || item.videoKey === key) && (!item.videoUrl || BVState.videoKeyForUrl(item.videoUrl) === key);
   if (!(raw.videoKey || raw.videoUrl) || !matches(raw)) return null;
   const doc = BVRallyLabeler.normalizeDocument(BVState.rallyReviewForVideo(raw, key));
   if (!doc.source.videoKey || !matches(doc.source)) return null;
   const rows = BVRallyLabeler.shotRows(doc, true);
   const records = BVAnalysis.normalizeManualLabels(raw, { videoKey: key, manualScope: BVAnalysis.videoScope(key), fixtureRows: BVFixtures.strokes });
-  const group = BVAnalysis.groupLabels(rows, records).groups.find(item => item.id === id);
-  return group && BVAnalysis.opening(group, key).signature;
+  return new Map(BVAnalysis.groupLabels(rows, records).groups.map(group =>
+    [group.id, BVAnalysis.opening(group, key, null, raw.hitsByVideo?.[key]).signature]));
 }
 async function writeMatch(message) {
   const { bvState: latest = {} } = await chrome.storage.local.get('bvState');
@@ -422,7 +422,7 @@ async function writeMatch(message) {
   const checks = latest.openingsByVideo?.[key] || {};
   if (message.type === 'CHECK_OPENING') {
     if (!key || message.version !== (versions[key] || '') || (checks[message.rally] || '') !== message.previous) return false;
-    const signature = currentOpening(latest, key, message.rally);
+    const signature = currentOpenings(latest, key)?.get(message.rally);
     if (!signature || signature !== (message.signature || message.previous)) return false;
     const next = { ...checks };
     if (message.signature) next[message.rally] = message.signature;
@@ -455,6 +455,12 @@ async function writeMatch(message) {
   if (next.videoKey) {
     next.manualLabels = BVState.labelsForVideo(next, next.videoKey);
     next.lastEdit = next.labelUndoByVideo[next.videoKey] || null;
+  }
+  if (edit && Object.keys(next.openingsByVideo[key] || {}).length) {
+    const openings = currentOpenings(next, key);
+    for (const [id, signature] of Object.entries(next.openingsByVideo[key])) {
+      if (signature !== checks[id] || signature !== openings?.get(id)) delete next.openingsByVideo[key][id];
+    }
   }
   await chrome.storage.local.set({ bvState: next });
   return true;
