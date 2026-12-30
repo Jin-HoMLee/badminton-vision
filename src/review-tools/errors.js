@@ -32,7 +32,7 @@
     return shots.map((shot, i) => ({ ...reference(shot), number: i + 1, valid: shot.valid }))
       .filter(s => s.valid === true && known(s.eventId) && !ambiguous.has(s.eventId) &&
         Number.isSafeInteger(s.timeMs) && !ambiguous.has(s.timeMs) && s.timeMs >= rally.startMs &&
-        s.timeMs <= rally.endMs && side(s.side) && known(s.hitter) &&
+        s.timeMs < rally.endMs && side(s.side) && known(s.hitter) &&
         s.hitter === root.BVAnalysis.hitter({ player: s.hitter }) && s.hitter[0] === s.side &&
         root.BVAnalysis.families.includes(s.label));
   }
@@ -43,14 +43,16 @@
     const eligible = [key.videoKey, key.reviewId, key.rallyId].every(known) &&
       Number.isSafeInteger(key.startMs) && key.startMs >= 0 && Number.isSafeInteger(key.endMs) &&
       key.endMs > key.startMs && rally.reviewed === true && rally.scoreValid === true && side(key.result);
+    const canClear = eligible && Boolean(matches(saved, { videoKey: key.videoKey, reviewId: key.reviewId, rallyId: key.rallyId }));
     const shots = eligible ? evidence(rally) : [];
     const choices = shots.filter(s => s.side !== key.result);
     const miss = matches(saved, key) ? choices.find(s => matches(saved.miss, reference(s))) : undefined;
     const call = miss && Object.hasOwn(calls, saved.call) ? saved.call : null;
-    const opponents = miss && call === "forced" ? shots.filter(s => s.side === key.result && s.timeMs < miss.timeMs) : [];
+    const opponents = miss && call === "forced" ? shots.filter(s =>
+      s.side === key.result && s.hitter.length === miss.hitter.length && s.timeMs < miss.timeMs) : [];
     const pressure = opponents.find(s => matches(saved.pressure, reference(s)));
     const stale = Boolean(saved && (!miss || (saved.pressure && !pressure) || (saved.call != null && !call)));
-    return { key, eligible, choices, miss, call, opponents, pressure, stale };
+    return { key, eligible, canClear, choices, miss, call, opponents, pressure, stale };
   }
 
   function select(snapshot) {
@@ -72,7 +74,7 @@
     if (!rally) return;
     const row = inspect(snapshot, rally);
     if (!row.eligible) return;
-    if (change.type === "clear") return null;
+    if (change.type === "clear") return row.canClear ? null : undefined;
     if (change.type === "miss") {
       const shot = row.choices.find(s => s.eventId === change.eventId);
       if (shot) return { ...row.key, miss: reference(shot), call: null, pressure: null };
@@ -112,6 +114,9 @@
       view.append("Choose a reviewed rally with a confirmed winner.");
     } else {
       view.append(group(el("strong", {}, `Rally ${rally.number}`), `Side ${row.key.result} won`));
+      if (row.canClear && !row.miss) {
+        view.append(button("Remove miss", { variant: "ghost", onClick: () => save({ type: "clear" }) }));
+      }
       if (!row.choices.length) view.append("No confirmed shot to mark as a miss.");
       else {
         const picker = el("select", { "aria-label": "Which shot was missed?", onChange: event => {
@@ -127,10 +132,17 @@
         }))));
         if (row.call === "forced") {
           view.append(row.opponents.length ? "Pressure shot (optional)" : "No earlier opponent shot confirmed.");
-          for (const shot of row.opponents) {
-            const linked = shot === row.pressure;
-            view.append(button(describe(shot), { icon: shot.label, pressed: linked,
-              onClick: () => save({ type: "pressure", eventId: linked ? null : shot.eventId }) }));
+          if (row.opponents.length > 3) {
+            view.append(el("select", { "aria-label": "Pressure shot", onChange: event =>
+              save({ type: "pressure", eventId: event.target.value || null })
+            }, [el("option", { value: "" }, row.pressure ? "Remove pressure shot" : "Choose a shot…"),
+              ...row.opponents.map(s => el("option", { value: s.eventId, selected: s === row.pressure }, describe(s)))]));
+          } else {
+            for (const shot of row.opponents) {
+              const linked = shot === row.pressure;
+              view.append(button(describe(shot), { icon: shot.label, pressed: linked,
+                onClick: () => save({ type: "pressure", eventId: linked ? null : shot.eventId }) }));
+            }
           }
           if (row.pressure) view.append(button("Select pressure shot", { icon: "crosshair", variant: "ghost",
             onClick: () => actions.selectShot(row.key, row.pressure.eventId) }));

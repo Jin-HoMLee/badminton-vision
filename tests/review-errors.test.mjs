@@ -139,3 +139,50 @@ test("Errors: a pressure link requires current, uniquely timed, earlier opponent
     assert.equal(edit(snapshot, { type: "pressure", eventId }), undefined);
   }
 });
+
+test("Errors: the editor assigns a shared endpoint to the next rally, never both", () => {
+  const snapshot = linked();
+  const [first, next] = snapshot.rallies;
+  const shot = first.shots.at(-1);
+  first.endMs = shot.timeMs;
+  first.annotations.error.endMs = first.endMs;
+  assert.equal(select(snapshot).current.stale, true);
+  const pick = { type: "miss", eventId: shot.eventId };
+  assert.equal(edit(snapshot, pick), undefined);
+  next.startMs = shot.timeMs;
+  next.shots = [shot];
+  snapshot.rallyId = next.id;
+  assert.equal(edit(snapshot, pick).miss.eventId, "net-finish");
+});
+
+test("Errors: pressure links require the same hitter format as the miss, including on restore", () => {
+  for (const [finisher, opponent, other] of [["A1", "B", "B2"], ["A", "B1", "B"]]) {
+    const snapshot = linked();
+    const { shots, annotations: { error } } = snapshot.rallies[0];
+    shots[4].hitter = error.miss.hitter = finisher;
+    shots[1].hitter = error.pressure.hitter = opponent;
+    shots[3].hitter = other;
+    const { current } = select(snapshot);
+    assert.deepEqual(current.opponents.map(s => s.eventId), ["net-defence"]);
+    assert.equal(current.stale, true);
+    assert.equal(current.pressure, undefined);
+    assert.equal(edit(snapshot, { type: "pressure", eventId: "net-return" }), undefined);
+  }
+});
+
+test("Errors: clear a removed miss without a replacement only in its original review and rally", () => {
+  const snapshot = linked();
+  const row = snapshot.rallies[0];
+  row.shots = [];
+  const clear = { type: "clear" };
+  for (const key of ["videoKey", "reviewId", "rallyId"]) {
+    const saved = row.annotations.error;
+    row.annotations.error = { ...saved, [key]: "replacement" };
+    assert.equal(edit(snapshot, clear), undefined);
+    row.annotations.error = saved;
+  }
+  assert.equal(select(snapshot).current.canClear, true);
+  adapter(snapshot).save(clear);
+  assert.equal(select(snapshot).current.stale, false);
+  assert.equal(row.result, "B");
+});
