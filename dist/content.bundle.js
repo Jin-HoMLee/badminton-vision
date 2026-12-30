@@ -14208,11 +14208,12 @@
         undo.title = rallyApi.formatSeconds(latest.timeMs / 1000);
       };
     }
-    function changeHitTime(seconds) {
+    function changeHitTime(seconds, typedValue) {
       var hit = selectedHit();
       if (!hit || draft.saving || failedMatches.has(activeVideoKey)) return;
       if (!Number.isFinite(seconds) || seconds < 0 || seconds > video?.duration) {
-        draft.invalidTime = root.querySelector('[aria-label="Hit time"]').value;
+        if (typedValue == null) return;
+        draft.invalidTime = typedValue;
         draft.dirty = true;
         syncHits(root.querySelector(".bv-label-panel"));
         return;
@@ -14236,7 +14237,7 @@
       render();
     }
     function hitControls(form, hit) {
-      var input = ui.el("input", { type: "text", "aria-label": "Hit time", onChange: function () { changeHitTime(rallyApi.parseSeconds(input.value)); } });
+      var input = ui.el("input", { type: "text", "aria-label": "Hit time", onChange: function () { changeHitTime(rallyApi.parseSeconds(input.value), input.value); } });
       ["keydown", "keypress", "keyup"].forEach(function (type) {
         input.addEventListener(type, function (event) {
           event.stopPropagation();

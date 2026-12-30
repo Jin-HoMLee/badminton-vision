@@ -5154,3 +5154,17 @@ test("one-tap review: recovery shows the refused contact outside This rally with
   assert.match(textOf(find(".bv-save-recovery")), /19:44\.000/);
   assert.doesNotMatch(textOf(find(".bv-shot-list")), /19:44\.000/);
 });
+
+for (const [time, step] of [[0.05, "−0.1 s"], [89.95, "+0.1 s"]]) {
+  test(`one-tap review: ${step} beyond the video keeps the chosen shot and player ready to save`, async () => {
+    const { live, tap, find, press, labels } = await hitEditor();
+    live.video.duration = 90;
+    tap(time); await live.drain();
+    find("[data-hit-id]").click();
+    find('[data-bso-shot="Drive"]').click(); find('[data-bso-player-id="A"]').click();
+    press(step);
+    assert.equal(find("[data-bso-label-save]").disabled, false);
+    find("[data-bso-label-save]").click(); await live.drain();
+    assert.deepEqual(labels().map(row => [row.startSec, row.shot, row.player]), [[time, "Drive", "A"]]);
+  });
+}
