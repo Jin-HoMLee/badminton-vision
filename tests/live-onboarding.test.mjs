@@ -78,6 +78,15 @@ class FakeNode {
     return this === node || this.children.some((child) => child === node || child.contains?.(node));
   }
 
+  insertBefore(child, reference) {
+    if (!reference) return this.appendChild(child);
+    if (child === reference) return child;
+    child.remove();
+    this.children.splice(this.children.indexOf(reference), 0, child);
+    child.parentNode = this;
+    return child;
+  }
+
   replaceChildren(...children) {
     this.children = [];
     children.forEach((child) => this.appendChild(child));
@@ -4667,3 +4676,495 @@ test("added score and untouched links return on redo without reverting interveni
   press("Add missing rally");
   assert.equal(live.storageWrites.at(-1).bvState.scoresByVideo[live.storageWrites.at(-1).bvState.videoKey].entries.length, 1);
 });
+
+// One-tap review: observe the actual editor and its worker queue, including
+// multiple media ticks before the first write can be acknowledged.
+async function hitEditor(saved, videoUrl) {
+  const key = saved?.videoKey || "youtube:real-match";
+  const live = await createSession({ videoUrl, useWorker: true, storedState: saved || {
+    videoKey: key, labeling: true, sourceProvenanceByVideo: { [key]: storedSourceRecord() }
+  } });
+  live.flushStorage();
+  await live.drain();
+  const panel = () => live.overlayRoot().querySelector(".bv-label-panel");
+  const find = selector => panel().querySelector(selector);
+  const press = name => buttonWithText(panel(), name).click();
+  function tap(time) {
+    live.video.currentTime = time;
+    live.video.dispatchEvent({ type: "timeupdate" });
+    find("[data-mark-hit]").click();
+  }
+  const marks = () => live.storage.bvState.hitsByVideo[key] || [];
+  const labels = () => live.storage.bvState.manualLabelsByVideo[key] || [];
+  return { live, panel, find, press, tap, marks, labels, key };
+}
+
+test("one-tap review: five fast contacts persist separately and only explicit labels reach exports", async () => {
+  const capture = await hitEditor();
+  capture.find("[data-bso-panel-collapse]").click();
+  const mark = capture.find("[data-mark-hit]");
+  const times = [3100, 3100.4, 3100.8, 3101.2, 3101.6];
+  for (const time of times) {
+    capture.tap(time);
+    assert.equal(capture.find("[data-mark-hit]"), mark);
+    assert.equal(capture.find(".bv-panel-body"), null);
+  }
+  assert.match(textOf(capture.find(".bv-hit-status")), /5 to label\s+Saving/);
+  await capture.live.drain();
+  assert.deepEqual(capture.marks().map(hit => hit.timeMs), [3100000, 3100400, 3100800, 3101200, 3101600]);
+  assert.equal(new Set(capture.marks().map(hit => hit.id)).size, 5);
+  assert.equal(capture.labels().length, 0);
+  const other = await hitEditor(capture.live.storage.bvState, "https://www.youtube.com/watch?v=other-match");
+  other.live.onMessage({ type: "OPEN_LABELING" }, {}, () => {});
+  assert.match(textOf(other.find(".bv-hit-status")), /0 to label/);
+  const { live, panel, find, press, marks, labels, key } = await hitEditor(capture.live.storage.bvState);
+  find("[data-review-hits]").click();
+  press("Doubles");
+  find("[data-review-hits]").click();
+  for (const [shot, player] of [["Serve", "A1"], ["Push", "B1"], ["Drive", "A2"]]) {
+    assert.equal(panel().querySelectorAll('[data-bso-player-id]').some(b => b.getAttribute("aria-checked") === "true"), false);
+    find(`[data-bso-shot="${shot}"]`).click();
+    find(`[data-bso-player-id="${player}"]`).click();
+    find("[data-bso-label-save]").click();
+    await live.drain();
+  }
+  assert.equal(find('[aria-label="Hit time"]').value, "51:41.200");
+  assert.deepEqual(labels().map(row => [row.startSec, row.shot, row.player]), [[3100, "Serve", "A1"], [3100.4, "Push", "B1"], [3100.8, "Drive", "A2"]]);
+  assert.equal(marks().length, 2);
+  assert.equal(live.context.BVAnalysis.calculateManualDatasetSummary(live.storage.bvState, { videoKey: key }).records.length, 3);
+  for (const format of ["CSV", "JSON"]) fileChoice(panel(), "Export", format).click();
+  const exported = live.context.__BV_CONTENT_SINGLETON_V1__;
+  assert.equal(exported.lastExportCsv.trim().split("\n").length, 4);
+  assert.deepEqual(JSON.parse(exported.lastExportDatasetJson).labels.map(row => row.eventId), labels().map(row => row.eventId));
+  const reopened = await hitEditor(live.storage.bvState);
+  assert.equal(reopened.panel().querySelectorAll("[data-hit-id]").length, 2);
+  assert.equal(reopened.panel().querySelectorAll('[data-bso-label-source="manual"]').length, 3);
+  buttonWithText(reopened.find(".bv-file-bar"), "Undo").click();
+  await reopened.live.drain();
+  assert.equal(reopened.labels().length, 2);
+  assert.ok(reopened.marks().some(hit => hit.id === capture.marks()[2].id && hit.timeMs === 3100800));
+});
+
+test("one-tap review: refused burst and conversion retry without duplicates or early saved rows", async () => {
+  const { live, find, press, tap, marks, labels, panel } = await hitEditor();
+  find("[data-bso-panel-collapse]").click(); await live.drain();
+  live.worker.failNext();
+  tap(12); tap(12.4); tap(12.8);
+  await live.drain();
+  assert.match(textOf(find(".bv-hit-status")), /3 to label\s+Not saved/);
+  let warned = false;
+  live.emitWindow("beforeunload", { preventDefault() { warned = true; } });
+  assert.ok(warned);
+  find("[data-review-hits]").click();
+  press("Retry save"); await live.drain();
+  assert.equal(marks().length, 3);
+  find("[data-hit-id]").click(); find('[data-bso-shot="Clear"]').click();
+  live.worker.failNext(); find("[data-bso-label-save]").click(); await live.drain();
+  assert.equal(labels().length, 0);
+  assert.equal(panel().querySelectorAll("[data-hit-id]").length, 3);
+  assert.equal(find('[data-bso-label-source="manual"]'), null);
+  press("Retry save"); await live.drain();
+  assert.equal(labels().length, 1);
+  assert.equal(labels()[0].player, undefined);
+  assert.equal(marks().length, 2);
+  assert.equal(find('[aria-label="Hit time"]').value, "0:12.400");
+});
+
+test("one-tap review: focused H only, no stale clock, tied times need repair, latest tap undo is independent", async () => {
+  const { live, panel, find, tap, press, marks, labels } = await hitEditor();
+  const shadow = live.host().shadowRoot;
+  assert.equal(live.emitKey("h"), false);
+  shadow.activeElement = find("[data-mark-hit]");
+  for (const flag of ["repeat", "isComposing", "shiftKey", "ctrlKey", "metaKey", "altKey"]) {
+    live.emitWindow("keydown", { key: "h", [flag]: true, preventDefault() {} });
+  }
+  assert.ok(live.emitKey("h"));
+  tap(12); tap(NaN);
+  assert.match(textOf(find(".bv-hit-status")), /Check video/);
+  await live.drain();
+  assert.equal(marks().length, 2);
+  find("[data-review-hits]").click();
+  shadow.activeElement = find('[aria-label="Hit time"]');
+  assert.equal(live.emitKey("h"), false);
+  find('[data-bso-shot="Lift"]').click();
+  find("[data-bso-label-save]").click();
+  assert.equal(labels().length, 0);
+  press("+0.1 s");
+  press("Save time");
+  assert.match(textOf(find("[data-hit-id]")), /0:12.000/);
+  press("Undo hit"); await live.drain();
+  assert.deepEqual(marks().map(hit => hit.timeMs), [12100]);
+  press("Restore hit"); await live.drain();
+  find("[data-bso-label-save]").click(); await live.drain();
+  assert.equal(find('[aria-label="Hit time"]').value, "0:12.000", "wrap from the last hit");
+  find('[data-bso-shot="Drive"]').click(); find("[data-bso-label-save]").click(); await live.drain();
+  assert.equal(find('[aria-label="Hit time"]'), null);
+  assert.equal(panel().querySelectorAll('[data-bso-label-source="manual"]').length, 2);
+  assert.ok(Number.isNaN(live.video.currentTime));
+  find('[aria-label="Close manual labeling"]').click();
+  assert.equal(live.emitKey("h"), false);
+});
+
+test("one-tap review: dirty drafts survive switches and never overwrite a newer score", async () => {
+  const { broadcasts: [sample] } = JSON.parse(await readFile("corpus/rally-review.json", "utf8"));
+  const key = `youtube:${new URL(sample.url).searchParams.get("v")}`;
+  const review = rallyModel.normalizeDocument({ source: { id: sample.broadcast, videoKey: key, videoUrl: sample.url }, intervals: sample.evidence.slice(3, 5) });
+  const { live, tap, find, panel, press } = await hitEditor({ videoKey: key, labeling: true, rallyReviewsByVideo: { [key]: review } }, sample.url);
+  tap(30); tap(30.4); await live.drain();
+  find('[data-bso-shot="Block"]').click();
+  find("[data-review-hits]").click(); press("Keep editing");
+  assert.equal(find('[data-bso-shot="Block"]').getAttribute("aria-pressed"), "true");
+  find("[data-review-hits]").click(); press("Discard and switch");
+  find('[data-bso-shot="Drop"]').click(); press("Doubles"); await live.drain();
+  find("[data-hit-id]").click();
+  assert.match(textOf(panel()), /Singles first/);
+  press("Singles"); await live.drain();
+  assert.equal(find('[data-bso-shot="Drop"]').getAttribute("aria-pressed"), "true");
+  const state = structuredClone(live.storage.bvState);
+  state.scoresByVideo[key] = rallyModel.recordScore(review, null, review.intervals[0].id, { game: 3, before: [20, 20], result: "A" });
+  assert.ok(await live.worker.send({ type: "STORE_MATCH", key, state, checks: {}, previous: state.matchVersions[key], version: "other-tab" }));
+  press("Keep a copy and refresh");
+  const copy = JSON.parse(find("[data-recovery-copy]").value);
+  assert.equal(copy.hits.length, 2);
+  assert.equal(copy.draft.shot, "Drop");
+  assert.equal(live.storage.bvState.scoresByVideo[key].entries[0].result, "A");
+});
+
+test("one-tap review: rally edges, timeline marks, saved-shot ties and corrections preserve evidence and scores", async () => {
+  const { broadcasts: [sample] } = JSON.parse(await readFile("corpus/rally-review.json", "utf8"));
+  const key = `youtube:${new URL(sample.url).searchParams.get("v")}`;
+  const review = rallyModel.normalizeDocument({ source: { id: sample.broadcast, videoKey: key, videoUrl: sample.url }, intervals: sample.evidence.slice(3, 5) });
+  const score = rallyModel.recordScore(review, null, review.intervals[0].id, { game: 3, before: [20, 20], result: "A" });
+  const book = rallyModel.recordScore(review, score, review.intervals[1].id, { result: "let" });
+  const prior = { eventId: "serve-b", shot: "Serve", player: "B", startSec: 1177.2, source: "manual" };
+  const { live, tap, panel, find, press } = await hitEditor({ videoKey: key, labeling: true, manualLabelsByVideo: { [key]: [prior] },
+    rallyReviewsByVideo: { [key]: review }, scoresByVideo: { [key]: book } }, sample.url);
+  tap(1177); tap(1177.2); tap(1184); await live.drain();
+  const rows = () => panel().querySelectorAll("[data-hit-id]");
+  assert.equal(rows().length, 3);
+  press("This rally");
+  assert.equal(rows().length, 2);
+  assert.equal(panel().querySelectorAll("[data-hit-mark]").length, 2);
+  panel().querySelectorAll("[data-hit-mark]")[1].click();
+  assert.match(textOf(find("[data-hit-tie]")), /Same time/);
+  find('[data-bso-shot="Lift"]').click();
+  assert.ok(find("[data-bso-label-save]").disabled);
+  function correct(time) {
+    const input = find('[aria-label="Hit time"]');
+    input.value = time; input.dispatchEvent({ type: "change" });
+  }
+  correct("19:44.100");
+  assert.equal(rows().length, 1);
+  correct("19:37.600");
+  assert.equal(rows().length, 2);
+  find("[data-bso-label-save]").click(); tap(1178); await live.drain();
+  const saved = () => live.storage.bvState;
+  const event = saved().manualLabelsByVideo[key].find(row => row.shot === "Lift");
+  assert.equal(event.startSec, 1177.6);
+  assert.equal(saved().hitsByVideo[key].length, 3, "a tap during conversion is retained");
+  find(`[data-bso-event-id="${event.eventId}"]`).click();
+  find('[data-bso-shot="Drive"]').click(); find("[data-bso-label-save]").click(); await live.drain();
+  assert.equal(find('[data-bso-shot="Drive"]').getAttribute("aria-pressed"), "true");
+  assert.equal(saved().manualLabelsByVideo[key].find(row => row.shot === "Drive").eventId, event.eventId);
+  assert.equal(saved().manualLabelsByVideo[key].find(row => row.eventId === event.eventId).rallyId, null);
+  assert.equal(saved().manualLabelsByVideo[key][0].player, "B");
+  assert.deepEqual(saved().scoresByVideo[key], book);
+  assert.equal(rallyModel.serialize(saved().rallyReviewsByVideo[key]), rallyModel.serialize(review));
+  assert.equal(live.video.currentTime, 1178);
+  assert.equal(live.runtimeStarts, 0);
+});
+
+test("one-tap review: a missing reply after a committed conversion is acknowledged once", async () => {
+  const { live, tap, find, labels, marks } = await hitEditor();
+  tap(12); await live.drain();
+  const runtime = live.context.chrome.runtime;
+  const send = runtime.sendMessage;
+  runtime.sendMessage = (message, callback) => send(message, () => callback(false));
+  find("[data-hit-id]").click();
+  find('[data-bso-shot="Smash"]').click();
+  find("[data-bso-label-save]").click(); await live.drain();
+  assert.equal(labels().length, 1);
+  assert.equal(marks().length, 0);
+  assert.equal(find(".bv-save-recovery"), null);
+  assert.equal(find('[data-bso-label-source="manual"]').getAttribute("data-bso-event-id"), labels()[0].eventId);
+});
+
+// A refused conversion belongs to the video, not the current element or tab projection.
+test("one-tap review: retry after navigation uses the failed draft and releases the editor", async () => {
+  const { live, tap, find, press, labels, marks } = await hitEditor();
+  tap(12); tap(12.4); await live.drain();
+  find("[data-hit-id]").click();
+  find('[data-bso-shot="Drive"]').click();
+  live.worker.failNext();
+  find("[data-bso-label-save]").click(); await live.drain();
+  const url = live.context.location.href;
+  for (const href of ["https://www.youtube.com/watch?v=other-match", url]) {
+    live.context.location.href = href;
+    live.emitWindow("yt-navigate-finish"); await live.drain();
+    live.onMessage({ type: "OPEN_LABELING" }); await live.drain();
+    if (href !== url) assert.equal(find("[data-hit-id]"), null);
+  }
+  assert.equal(find('[data-bso-shot="Drive"]').getAttribute("aria-pressed"), "true");
+  press("Retry save"); await live.drain();
+  assert.equal(find(".bv-shot-form").inert, false);
+  assert.equal(find('[aria-label="Hit time"]').value, "0:12.400");
+  assert.deepEqual(labels().map(row => row.shot), ["Drive"]);
+  assert.equal(marks().length, 1);
+});
+
+test("one-tap review: stale switch controls cannot discard a submitting draft or a missing target", async () => {
+  const { live, tap, find, press, labels } = await hitEditor();
+  tap(12); tap(12.4); await live.drain();
+  find('[data-bso-shot="Lift"]').click();
+  find(".bv-feed").querySelectorAll("[data-hit-id]")[1].click();
+  press("Undo hit"); await live.drain();
+  assert.equal(find("[data-switch-shot]"), null);
+  find("[data-hit-id]").click();
+  const discard = buttonWithText(find("[data-switch-shot]"), "Discard and switch");
+  press("Save and switch");
+  assert.ok(discard.disabled);
+  discard.click();
+  assert.equal(find('[data-bso-shot="Lift"]').getAttribute("aria-pressed"), "true");
+  await live.drain();
+  assert.equal(labels().length, 1);
+  assert.equal(find('[aria-label="Hit time"]').value, "0:12.000");
+});
+
+test("one-tap review: loss of the extension id cannot report a tap saved or bypass the worker", async () => {
+  const { live, tap, find, marks } = await hitEditor();
+  delete live.context.chrome.runtime.id;
+  tap(12);
+  assert.match(textOf(find(".bv-hit-status")), /Not saved/);
+  assert.equal(live.storageWrites.filter(write => write.bvState).length, 0);
+  assert.equal(marks().length, 0);
+});
+
+test("one-tap review: direct storage waits for acknowledgement and exposes a rejected tap", async () => {
+  const live = await createSession({ storedState: { videoKey: "youtube:real-match", labeling: true } });
+  live.flushStorage();
+  let done;
+  live.context.chrome.storage.local.set = (_value, callback) => { done = callback; };
+  const find = selector => live.overlayRoot().querySelector(selector);
+  find("[data-mark-hit]").click();
+  assert.match(textOf(find(".bv-hit-status")), /Saving/);
+  live.context.chrome.runtime.lastError = { message: "QUOTA_BYTES quota exceeded" };
+  done();
+  assert.match(textOf(find(".bv-hit-status")), /Not saved/);
+  delete live.context.chrome.runtime.lastError;
+  buttonWithText(live.overlayRoot(), "Retry save").click();
+  done();
+  assert.match(textOf(find(".bv-hit-status")), /1 to label\s+Saved/);
+});
+
+test("one-tap review: a time preview can be cancelled, kept separately or committed with a label", async () => {
+  const { live, tap, find, press, marks, labels } = await hitEditor();
+  tap(12); tap(12.4); await live.drain();
+  find("[data-hit-id]").click();
+  const clock = find('[aria-label="Hit time"]');
+  for (const type of ["keydown", "keypress", "keyup"]) {
+    let stopped = false;
+    clock.dispatchEvent({ type, key: "4", stopPropagation() { stopped = true; } });
+    assert.ok(stopped, type);
+  }
+  const cancel = buttonWithText(find(".bv-edit-bar"), "Cancel");
+  clock.value = "0:12.600"; clock.dispatchEvent({ type: "change" });
+  assert.equal(buttonWithText(find(".bv-edit-bar"), "Cancel"), cancel);
+  assert.match(textOf(find("[data-hit-id]")), /0:12.400/);
+  await live.drain();
+  assert.equal(marks()[0].timeMs, 12000);
+  cancel.click();
+  assert.equal(find('[aria-label="Hit time"]').value, "0:12.000");
+  assert.equal(textOf(find("[data-bso-label-window]")), "00:12.000 → —");
+  live.video.currentTime = 12.2;
+  press("Start"); press("Save time"); await live.drain();
+  assert.equal(marks()[0].timeMs, 12200);
+  assert.equal(labels().length, 0);
+  press("+0.1 s"); find('[data-bso-shot="Clear"]').click();
+  find("[data-bso-label-save]").click(); await live.drain();
+  assert.equal(labels()[0].startSec, 12.3);
+  buttonWithText(find(".bv-file-bar"), "Undo").click(); await live.drain();
+  assert.deepEqual(marks().map(hit => hit.timeMs).sort(), [12200, 12400]);
+});
+
+test("one-tap review: a held dirty hit cannot reopen from a clean selection in the other format", async () => {
+  const { live, tap, find, press } = await hitEditor();
+  tap(12); await live.drain();
+  find("[data-hit-id]").click(); press("Doubles");
+  find("[data-hit-id]").click(); find('[data-bso-shot="Drive"]').click();
+  press("Singles");
+  assert.equal(find('[aria-label="Hit time"]'), null);
+  press("Doubles");
+  assert.equal(find('[data-bso-shot="Drive"]').getAttribute("aria-pressed"), "true");
+  assert.match(find("[data-mark-hit]").className, /secondary/);
+});
+
+test("one-tap review: folded H ignores hidden rights and leaves focused controls intact on each tap", async () => {
+  const { live, tap, find, panel, marks } = await hitEditor();
+  const rights = find("[data-bso-source-provenance]");
+  rights.open = true; rights.dispatchEvent({ type: "toggle" });
+  find("[data-bso-panel-collapse]").click();
+  live.host().shadowRoot.activeElement = find("[data-mark-hit]");
+  assert.ok(live.emitKey("h"));
+  find("[data-review-hits]").click();
+  assert.equal(find("[data-bso-source-provenance]").getAttribute("open"), null);
+  const undo = buttonWithText(panel(), "Undo hit"), row = find("[data-hit-id]");
+  live.host().shadowRoot.activeElement = undo;
+  live.video.currentTime = 12.4;
+  assert.ok(live.emitKey("h"));
+  tap(12.8);
+  assert.equal(buttonWithText(panel(), "Undo hit"), undo);
+  assert.equal(find("[data-hit-id]"), row);
+  await live.drain();
+  assert.equal(marks().length, 3);
+});
+
+test("one-tap review: replacement and undo regroup the same contacts in the list and timeline", async () => {
+  const { broadcasts: [sample] } = JSON.parse(await readFile("corpus/rally-review.json", "utf8"));
+  const key = `youtube:${new URL(sample.url).searchParams.get("v")}`;
+  const review = rallyModel.normalizeDocument({ source: { id: sample.broadcast, videoKey: key, videoUrl: sample.url }, intervals: sample.evidence.slice(3, 5) });
+  const prior = { eventId: "serve-b", shot: "Serve", player: "B", startSec: 1177, source: "manual" };
+  const { live, tap, panel, find, press, marks, labels } = await hitEditor({ videoKey: key, labeling: true,
+    manualLabelsByVideo: { [key]: [prior] }, rallyReviewsByVideo: { [key]: review } }, sample.url);
+  tap(1177.2); tap(1178.36); await live.drain();
+  const initial = marks();
+  const saved = labels();
+  press("This rally");
+  function check(expected) {
+    assert.deepEqual(panel().querySelectorAll("[data-hit-id]").map(node => node.getAttribute("data-hit-id")), expected);
+    assert.deepEqual(panel().querySelectorAll("[data-hit-mark]").map(node => node.getAttribute("data-hit-mark")), expected);
+    assert.deepEqual(panel().querySelectorAll('[data-bso-label-source="manual"]').map(row => row.getAttribute("data-bso-event-id")), expected.length ? [prior.eventId] : []);
+    assert.deepEqual(marks(), initial);
+    assert.deepEqual(labels(), saved);
+  }
+  function checkScopes(expected) {
+    check(expected);
+    press("All shots"); check(initial.map(hit => hit.id));
+    press("This rally"); check(expected);
+  }
+  checkScopes(initial.map(hit => hit.id));
+  const replacement = rallyModel.normalizeDocument(review);
+  replacement.intervals[0].action = "correction";
+  replacement.intervals[0].corrected.startSec = 1179;
+  press("Import review JSON");
+  const input = live.documentRef.querySelector("[data-bso-rally-import-input]");
+  input.files = [{ name: "review.json", text: () => rallyModel.serialize(replacement) }];
+  input.dispatchEvent({ type: "change" }); await live.drain();
+  checkScopes([]);
+  assert.ok(find("[data-review-hits]").disabled);
+  find("[data-review-hits]").click(); check([]);
+  find("[data-bso-rally-undo]").click(); await live.drain();
+  checkScopes(initial.map(hit => hit.id));
+  press("Find score"); find("[data-review-hits]").click();
+  find('[data-bso-shot="Clear"]').click(); find("[data-bso-label-save]").click(); await live.drain();
+  assert.equal(find('[aria-label="Hit time"]').value, "19:38.360");
+});
+
+test("one-tap review: only an acknowledged conversion reaches the live stroke feed", async () => {
+  const { live, find, tap, press, labels } = await hitEditor({ videoKey: "youtube:real-match", enabled: true, labeling: true });
+  live.onMessage({ type: "SET_PANELS", panels: { feed: true } });
+  tap(12); await live.drain();
+  const feed = () => live.overlayRoot().querySelector('[data-bso-panel="feed"]').querySelectorAll('[data-bso-label-source="manual"]');
+  find("[data-hit-id]").click(); find('[data-bso-shot="Drive"]').click();
+  live.worker.failNext(); find("[data-bso-label-save]").click();
+  assert.equal(feed().length, 0);
+  await live.drain(); assert.equal(feed().length, 0);
+  press("Retry save"); await live.drain();
+  assert.deepEqual(feed().map(row => row.getAttribute("data-bso-event-id")), [labels()[0].eventId]);
+});
+
+test("one-tap review: a submitted hit waiting on editor layout warns before leaving", async () => {
+  const { live, tap, find } = await hitEditor();
+  tap(12); await live.drain();
+  find("[data-hit-id]").click(); find('[data-bso-shot="Drive"]').click();
+  find("[data-bso-panel-collapse]").click(); find("[data-bso-panel-collapse]").click();
+  function warns() {
+    let warned = false;
+    live.emitWindow("beforeunload", { preventDefault() { warned = true; } });
+    return warned;
+  }
+  assert.equal(warns(), false);
+  find("[data-bso-label-save]").click();
+  assert.ok(warns());
+  await live.drain(); assert.equal(warns(), false);
+});
+
+test("one-tap review: switch save follows shot choice, invalid clocks, ties and correction", async () => {
+  const { live, tap, find, press, labels, marks } = await hitEditor();
+  tap(12); tap(12.4); await live.drain();
+  find("[data-hit-id]").click(); press("+0.1 s");
+  find(".bv-feed").querySelectorAll("[data-hit-id]")[1].click();
+  const save = find("[data-bso-label-save]"), both = find("[data-switch-shot]").querySelector("button");
+  assert.ok(both.disabled);
+  find('[data-bso-shot="Lift"]').click();
+  assert.equal(both.disabled, false);
+  const clock = find('[aria-label="Hit time"]');
+  for (const value of ["bad", "999:59", "0:12.400"]) {
+    clock.value = value; clock.dispatchEvent({ type: "change" });
+    assert.ok(save.disabled && both.disabled && find("[data-save-time]").disabled, value);
+    find("[data-save-time]").click(); save.click(); both.click(); await live.drain();
+    assert.equal(labels().length, 0);
+    assert.equal(marks()[0].timeMs, 12000);
+  }
+  clock.value = "0:12.300"; clock.dispatchEvent({ type: "change" });
+  assert.equal(both.disabled, false);
+  both.click(); await live.drain();
+  assert.equal(labels()[0].startSec, 12.3);
+  assert.equal(find('[aria-label="Hit time"]').value, "0:12.400");
+});
+
+for (const format of ["CSV", "JSON"]) test(`one-tap review: ${format} duplicates wait for the submitted hit`, async () => {
+  const source = await hitEditor();
+  source.tap(12); await source.live.drain();
+  source.find("[data-hit-id]").click(); source.find('[data-bso-shot="Clear"]').click();
+  source.find("[data-bso-label-save]").click(); await source.live.drain();
+  fileChoice(source.panel(), "Export", format).click();
+  const output = source.live.context.__BV_CONTENT_SINGLETON_V1__;
+  const { live, tap, panel, find, labels } = await hitEditor();
+  tap(12); await live.drain();
+  find("[data-hit-id]").click(); find('[data-bso-shot="Drive"]').click();
+  fileChoice(panel(), "Import", format).click();
+  const input = live.documentRef.querySelector(format === "CSV" ? "[data-bso-import-csv-input]" : "[data-bso-import-dataset-input]");
+  find("[data-bso-label-save]").click();
+  input.files = [{ text: () => format === "CSV" ? output.lastExportCsv : output.lastExportDatasetJson }];
+  input.dispatchEvent({ type: "change" });
+  assert.equal(find('[data-bso-label-source="manual"]'), null);
+  await live.drain();
+  assert.deepEqual(labels().map(row => [row.eventId, row.shot]), [[source.labels()[0].eventId, "Drive"]]);
+  assert.match(textOf(panel()), /Imported 0 labels · skipped 1 duplicate/);
+});
+
+test("one-tap review: undoing the last conversion keeps a separate suggestion available", async () => {
+  const { live, panel, find, tap } = await hitEditor({ videoKey: "youtube:real-match", enabled: true, labeling: true });
+  live.publishRuntimeView({ analyzer: "fixture-probe-v1", phase: "result", fallbacks: [], capabilities: {}, result: { kind: "runtime-integration-probe" } });
+  tap(12); await live.drain();
+  find("[data-hit-id]").click(); find('[data-bso-shot="Drive"]').click();
+  find("[data-bso-label-save]").click(); await live.drain();
+  assert.ok(buttonWithText(panel(), "Accept suggestion"));
+  buttonWithText(find(".bv-file-bar"), "Undo").click(); await live.drain();
+  assert.ok(buttonWithText(panel(), "Accept suggestion"));
+});
+
+test("one-tap review: recovery shows the refused contact outside This rally without widening it", async () => {
+  const { broadcasts: [sample] } = JSON.parse(await readFile("corpus/rally-review.json", "utf8"));
+  const key = `youtube:${new URL(sample.url).searchParams.get("v")}`;
+  const review = rallyModel.normalizeDocument({ source: { id: sample.broadcast, videoKey: key, videoUrl: sample.url }, intervals: sample.evidence.slice(3, 5) });
+  const { live, tap, find, press } = await hitEditor({ videoKey: key, labeling: true, rallyReviewsByVideo: { [key]: review } }, sample.url);
+  tap(1177.2); await live.drain(); press("This rally");
+  live.worker.failNext(); tap(1184); await live.drain();
+  assert.match(textOf(find(".bv-save-recovery")), /19:44\.000/);
+  assert.doesNotMatch(textOf(find(".bv-shot-list")), /19:44\.000/);
+});
+
+for (const [time, step] of [[0.05, "−0.1 s"], [89.95, "+0.1 s"]]) {
+  test(`one-tap review: ${step} beyond the video keeps the chosen shot and player ready to save`, async () => {
+    const { live, tap, find, press, labels } = await hitEditor();
+    live.video.duration = 90;
+    tap(time); await live.drain();
+    find("[data-hit-id]").click();
+    find('[data-bso-shot="Drive"]').click(); find('[data-bso-player-id="A"]').click();
+    press(step);
+    assert.equal(find("[data-bso-label-save]").disabled, false);
+    find("[data-bso-label-save]").click(); await live.drain();
+    assert.deepEqual(labels().map(row => [row.startSec, row.shot, row.player]), [[time, "Drive", "A"]]);
+  });
+}

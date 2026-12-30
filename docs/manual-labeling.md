@@ -2,9 +2,21 @@
 
 ## Mark shots and check the opening
 
-If saving fails, reopen **Label it myself** and choose **Retry save**. If another tab changed the match, **Keep a copy and refresh** loads its saved work without writing over it. Expand **Local edits before refresh** to read or download your previous labels, drafts in both formats, timing and evidence. This reference copy stays on the page until reload and is not an import file.
+If saving fails, reopen **Label it myself** and choose **Retry save**. If another tab changed the match, **Keep a copy and refresh** loads its saved work without writing over it. Expand **Local edits before refresh** to read or download your previous hits, labels, drafts in both formats, timing and evidence. This reference copy stays on the page until reload and is not an import file.
 
 **Label it myself** opens the **Match editor** without inference. Drag the header, resize from the grip, or collapse the editor. Choose **Match format** once per video. **All shots** lets you mark any shot in the match. Keep the same player names after changing ends: **Singles** offers A/B and **Doubles** offers A1/A2 against B1/B2. Choose a player again to clear the name. Switching formats never assigns players or changes a saved label.
+
+### Mark now, label later
+
+Tap **Mark hit** at each contact, or press **H** while the Match editor has focus. Collapse the panel to see the court; closing it turns the shortcut off. The button reads the current video time, not the last displayed clock. Watch the count and wait for **Saved** before leaving. **Not saved** means the work is still on this page: choose **Recover** to expand the editor and retry or keep a copy. A reload keeps only acknowledged work.
+
+**Label hits** opens the earliest unfinished hit in view. Choose a **To label** row or a dashed dot on the timeline to work out of order without seeking. **This rally** uses the saved start (included) and end (excluded); use **All shots** for contacts outside those bounds or without a rally. Preview the time directly or in 0.1-second steps. Choose **Save time** to keep just the time, **Save label** to save both, or **Cancel** to discard the preview. Equal times stay separate: fix the time or remove the extra hit before saving. **Undo hit** removes the most recent pending tap, **Remove hit** removes the selected one and **Restore hit** brings the last removal back.
+
+Choose the shot and optionally the player, serve details and dimensions. **Save label** replaces only this hit. The next unfinished hit opens with no shot or player selected, wrapping once or returning to the list. **Save correction** keeps the saved shot open. **Undo** after a conversion brings back the hit. Start and End still edit one draft; repeated starts are not separate taps.
+
+Pending hits stay local under `hitsByVideo`, separate from labels, scoring and review evidence. They never add shot numbers, change linked ends, or count in statistics, the stroke feed or exports. A hit from the rally start through the third saved shot blocks confirmation and comparison. **Edit labels** returns to the rally. Check the opening again after resolving the gap, even if you undid the mark.
+
+### Label a shot directly
 
 1. Mark **Start** at contact. For an ungrouped shot you can also mark **End**. Choose one of the eleven strokes (keys 1–9 select the first nine). Expand **Dimensions** if needed.
 2. For **Serve**, optionally choose Short, Flick or High, then To the T (along the centre line), Middle (halfway across the receiving half-court), Across (angled out) or Outside (towards the sideline). Use the header to jump between steps. Choose a detail again to clear it. Changing to another stroke clears both details.
@@ -44,7 +56,7 @@ The first interaction could succeed when it happened between UI updates. The cap
 
 ## Reliability contract
 
-While Match editor is open, media/runtime updates patch the panel clock in place. Form controls update the current draft and their ARIA state in place, without retaining a panel or control reference. A completed new save persists the normalized record under `manualLabelsByVideo`, clears edit mode, resets a ready-for-next-label draft, and keeps the panel open. The explicit close actions are the normal close path. Existing-label edit, delete, undo, and CSV export retain their prior event-id/provenance and deterministic behavior.
+While Match editor is open, media/runtime updates patch the panel clock in place. Form controls update the current draft and their ARIA state in place, without retaining a panel or control reference. A direct new save persists the normalized record under `manualLabelsByVideo`, clears edit mode, resets a ready-for-next-label draft, and keeps the panel open. The explicit close actions are the normal close path. Existing-label edit, delete, undo, and CSV export retain their prior event-id/provenance and deterministic behavior.
 
 The focused regression path is in `tests/live-onboarding.test.mjs` (`manual labeling survives three sequential saves, rerenders, reload, and CRUD`). It creates three sequential labels, injects the update that previously masked the third interaction, exercises every third-label control, verifies the open/reset state and video-local reload, then verifies edit/delete/undo/export and unchanged playback fields.
 

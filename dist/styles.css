@@ -892,3 +892,24 @@ button:focus-visible, [tabindex]:focus-visible { outline: none; box-shadow: var(
 .bv-score-fields .bv-rally-field input { padding: 6px; font-size: 14px; }
 .bv-score-fields [role="status"]:not(:empty) { margin-top: 6px; max-height: 132px; overflow-y: auto; pointer-events: auto; }
 .bv-score-fields [role="status"] button { height: auto; min-height: 30px; white-space: normal; }
+
+.bv-label-panel .bv-panel-header { flex: none; }
+.bv-label-panel .bv-panel-actions { gap: 5px; }
+.bv-hit-header { display: grid; grid-template-columns: 114px 78px 80px; gap: 4px; align-items: center; order: -1; cursor: default; }
+.bv-hit-header .bv-button.sm { height: 34px; padding: 0 4px; gap: 4px; touch-action: manipulation; }
+.bv-hit-header .bv-kbd { color: inherit; background: transparent; border-color: currentColor; }
+.bv-hit-status { white-space: pre-line; font: var(--type-ui-sm); line-height: 15px; text-align: center; font-variant-numeric: tabular-nums; }
+.bv-hit-time input { width: 96px; padding: 5px; background: var(--surface-raised); color: var(--text-primary); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); }
+.bv-manual-saved [data-hit-id] { width: 100%; justify-content: flex-start; min-height: 30px; color: var(--lime-400); }
+.bv-manual-saved [data-hit-id][aria-pressed=true] { border-color: currentColor; }
+.bv-shot-mark[data-hit-mark] .dot { background: transparent; box-shadow: none; }
+.bv-shot-mark[data-hit-mark][aria-pressed=true] .dot { background: var(--lime-400); outline-style: dashed; }
+@container match (max-width: 580px) {
+  .bv-label-panel .bv-panel-header { display: grid; grid-template-columns: 1fr auto auto auto auto; }
+  .bv-label-panel .bv-panel-actions { display: contents; }
+  .bv-label-panel .bv-panel-header > svg { display: none; }
+  .bv-label-panel .bv-panel-time { order: 0; }
+  .bv-label-panel.bv-panel-collapsed .bv-panel-header { grid-template-columns: 1fr auto auto auto; }
+  .bv-label-panel .bv-hit-header { order: 1; grid-column: 1 / -1; grid-template-columns: minmax(100px, 1fr) 78px 80px; }
+  .bv-label-panel .bv-hit-header [data-mark-hit] svg { display: inline-block; }
+}

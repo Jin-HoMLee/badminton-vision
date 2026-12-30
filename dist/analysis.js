@@ -820,7 +820,7 @@
     });
     return ids.length && ids.every(function (id) { return id === ids[0]; }) ? ids[0] : "";
   }
-  function opening(group, videoKey, confirmations) {
+  function opening(group, videoKey, confirmations, hits) {
     var all = group.items.map(function (item) { return item.record; });
     var shots = all.slice(0, 3).map(function (record) {
       var raw = record.original;
@@ -829,7 +829,12 @@
     });
     var server = shots[0] && shots[0].shot === "Serve" && shots[0].player;
     var result = { group: group, shots: shots, side: server ? server[0] : "", format: server ? server.length === 1 ? "Singles" : "Doubles" : "" };
-    if (!shots.length || shots[0].shot !== "Serve") result.reason = "Mark the serve first";
+    var gap = (hits || []).reduce(function (first, hit) {
+      if (hit.timeMs < group.start || hit.timeMs >= group.end || shots[2] && hit.timeMs > Math.round(shots[2].start * 1000)) return first;
+      return Math.min(first, hit.timeMs);
+    }, Infinity);
+    if (Number.isFinite(gap)) result.reason = "Label the hit at " + formatImportTime(gap / 1000) + " first";
+    else if (!shots.length || shots[0].shot !== "Serve") result.reason = "Mark the serve first";
     else if (shots.some(function (s, i) { return all[i + 1] && Math.round(s.start * 1000) === Math.round(all[i + 1].startSec * 1000); })) {
       if (all[1] && Math.round(shots[0].start * 1000) === Math.round(all[1].startSec * 1000)) result.side = result.format = "";
       result.reason = "Two shots share a time";

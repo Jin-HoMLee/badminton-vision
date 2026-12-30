@@ -6,7 +6,7 @@
   var mapMode = "call";
   var notice = "";
   var runtimeStatus = null;
-  var storedState = {};
+  var storedState = {}, openingHits = [];
 
   function fixtureRuntime() {
     return Boolean(runtimeStatus && (runtimeStatus.resultKind === "runtime-integration-probe" || runtimeStatus.analyzer === "fixture-probe-v1"));
@@ -179,7 +179,7 @@
   function patterns(groups) {
     var api = window.BVAnalysis;
     var map = (storedState.openingsByVideo || {})[openingKey];
-    var model = api.compareOpenings(groups.map(function (g) { return api.opening(g, openingKey, map); }));
+    var model = api.compareOpenings(groups.map(function (g) { return api.opening(g, openingKey, map, openingHits); }));
     var side = model.sides.find(function (s) { return s.key === selectedSide; }) || model.sides[0];
     var children = [ui.el("h3", {}, ["Patterns in the first 3 shots"])];
     if (side) {
@@ -271,7 +271,7 @@
   function openingCheck(groups, intervalIds) {
     var map = (storedState.openingsByVideo || {})[openingKey];
     var version = (storedState.matchVersions || {})[openingKey] || "";
-    var entries = groups.map(function (group) { return window.BVAnalysis.opening(group, openingKey, map); });
+    var entries = groups.map(function (group) { return window.BVAnalysis.opening(group, openingKey, map, openingHits); });
     var current = entries.find(function (entry) { return entry.group.id === selectedOpening; }) || entries[0];
     var id = selectedOpening = current.group.id;
     var i = entries.indexOf(current);
@@ -582,7 +582,7 @@
     var before = [header, runtimeNotice, manualDatasetBlock(manualSummary)];
     var after = [overview, mixes, topRallies, landingMap];
     // A confirmation can change without altering a single label or rally.
-    var snapshot = review && JSON.stringify([review, manualSummary.records, (storedState.matchVersions || {})[openingKey],
+    var snapshot = review && JSON.stringify([review, manualSummary.records, openingHits, (storedState.matchVersions || {})[openingKey],
       (storedState.openingsByVideo || {})[openingKey]]);
     if (snapshot && snapshot === reviewSnapshot) {
       // A detached button loses an in-progress pointer or Space press, even
@@ -613,6 +613,7 @@
       review = next;
       // Never normalize a projection that has already merged unscoped event IDs.
       storedState = raw;
+      openingHits = window.BVState.hitsForVideo(raw, openingKey);
       runtimeStatus = !readError && result.bvRuntimeStatus || null;
       render();
       if (onCurrent && !readError) onCurrent();

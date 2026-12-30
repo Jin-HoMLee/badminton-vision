@@ -114,6 +114,7 @@ The live state must also include:
 
 Carry over the tested shuttle-insights workflow and taxonomy:
 
+- **Mark hit** (or `H` with the Match editor focused) keeps each contact time separately, even with the editor collapsed. Choose **Label hits** later. Only saved shots count in the feed, totals and exports.
 - Start/end marks (`S` and `E`) while playback continues.
 - 11 shot buttons: Serve, Clear, Drop, Smash, Half Smash, Lift, Net Shot, Net Kill, Push, Drive, Block.
 - `1–9` quick labels for the first nine choices; `O` opens the panel; `Esc` closes it.

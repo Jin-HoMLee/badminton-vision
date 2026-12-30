@@ -701,3 +701,50 @@ test("game selection filters reviewed rallies and openings, Match restores unsco
   assert.deepEqual(options(), rows.map(row => row.id));
   assert.ok(table().includes(rows.at(-1).id));
 });
+
+// A tie with contact three is still an opening gap: the order is unknown.
+test("one-tap review: the summary and worker both exclude gaps through contact three only", async () => {
+  const { state, doc } = comparison();
+  const key = state.videoKey, id = doc.intervals[1].id;
+  const page = manualPage(state);
+  const worker = matchWorker(page.storage);
+  const group = page.analysis.groupLabels(page.model(state, key).rows, page.analysis.normalizeManualLabels(state, { videoKey: key })).groups[1];
+  const signature = page.analysis.opening(group, key).signature;
+  const check = { type: "CHECK_OPENING", key, rally: id, previous: "", signature, version: "" };
+  const hit = (timeMs, order) => ({ id: `tap-${order}`, timeMs, order });
+  state.hitsByVideo = { [key]: [null, { id: "missing-time", order: 0 }, hit(1198121, 1)] };
+  assert.equal(await worker.send(check), true);
+  page.refresh();
+  assert.match(page.app.text, /1 of 1 openings confirmed/);
+  const changed = structuredClone(page.storage.bvState);
+  changed.hitsByVideo[key].push(hit(1198120, 2));
+  assert.ok(await worker.send({ type: "STORE_MATCH", state: changed, key, checks: { [id]: signature }, previous: "", version: "tied" }));
+  assert.equal(page.storage.bvState.openingsByVideo[key][id], undefined);
+  assert.equal(await worker.send({ ...check, version: "tied" }), false);
+  page.storage.bvState.hitsByVideo[key].push(hit(1197100, 3));
+  page.refresh();
+  page.button("Not counted (1)").click();
+  assert.match(page.app.text, /Label the hit at 19:57.100 first/);
+  assert.doesNotMatch(page.app.text, /1 of 1 openings confirmed/);
+  assert.equal(await worker.send({ ...check, version: "tied" }), false);
+});
+
+test("one-tap review: a late burst keeps a confirmed opening when the active video has changed", async () => {
+  const { state, doc } = comparison();
+  const key = state.videoKey, id = doc.intervals[1].id;
+  const page = manualPage(state);
+  const worker = matchWorker(page.storage);
+  const group = page.analysis.groupLabels(page.model(state, key).rows, page.analysis.normalizeManualLabels(state, { videoKey: key })).groups[1];
+  const signature = page.analysis.opening(group, key).signature;
+  const check = { type: "CHECK_OPENING", key, rally: id, previous: "", signature, version: "" };
+  assert.ok(await worker.send(check));
+  const next = structuredClone(page.storage.bvState);
+  const other = saved(doubles);
+  next.videoKey = other.videoKey; next.videoUrl = other.videoUrl;
+  Object.assign(next.rallyReviewsByVideo, other.rallyReviewsByVideo);
+  next.hitsByVideo = { [key]: [{ id: "late", timeMs: 1198500, order: 1 }] };
+  const checks = { [id]: signature };
+  assert.ok(await worker.send({ type: "STORE_MATCH", key, state: next, previous: "", version: "later", checks }));
+  assert.equal(page.storage.bvState.openingsByVideo[key][id], signature);
+  assert.equal(await worker.send({ ...check, previous: signature, signature: "", version: "later" }), false);
+});
