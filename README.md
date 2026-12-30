@@ -33,8 +33,8 @@ Rebuild, test, or package:
 
 ```sh
 npm run build    # rebuild dist/
-npm test         # unit + integration tests
-npm run check    # build + tests
+npm test         # build once, then run unit + integration tests
+npm run check    # same build and test gate as npm test
 npm run pack     # build dist/ and write the release .zip
 ```
 
@@ -267,8 +267,15 @@ npm test
 npm run check
 ```
 
-`npm test` discovers tests in `tests/`, `test/`, and `analysis/test/`
-without relying on shell wildcard expansion on Windows.
+`npm test` and `npm run check` build `dist/` once before starting parallel
+test workers. The tests read that same package without rebuilding it. Test
+discovery covers `tests/`, `test/`, and `analysis/test/` without relying on
+shell wildcard expansion on Windows.
+
+Run `npm run build` before running package tests directly with `node --test`.
+The tracked `dist/` snapshot is not the package inventory. `tests/build.test.mjs`
+compares the rebuilt files against `expectedFiles`, including
+`offscreen/hough-court-lines-adapter.js`.
 
 Load `dist/` from `chrome://extensions` with **Developer mode → Load unpacked**. The action popup is the 360px control center. On a YouTube watch page it sends explicit messages to the sibling content overlay, which provides independent raw inference, optional four-corner court setup, Minimal-first live panels, inline suggestion correction, keyboard-first manual labeling, and the summary/export tab. The same content UI receives runtime capability/result messages through the small seam in `src/runtime.js`.
 

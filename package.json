@@ -6,9 +6,9 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "pack": "npm run build && node scripts/pack.mjs",
-    "test": "node scripts/test.mjs",
+    "test": "npm run build && node scripts/test.mjs",
     "runtime-smoke": "npm run build && node --test test/runtime-integration.test.js test/capture-backpressure.test.js",
-    "check": "npm run build && npm test"
+    "check": "npm test"
   },
   "engines": {
     "node": ">=20"
