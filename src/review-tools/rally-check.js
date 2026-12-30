@@ -18,7 +18,7 @@
   function inspect(snapshot) {
     if (!snapshot) return null;
     const { videoKey, reviewId, version, window, rallies, shots, pendingHits, breaks = [] } = snapshot;
-    if (!id(videoKey) || !id(reviewId) || !Number.isSafeInteger(version) || version < 0 || !valid(window) ||
+    if (!id(videoKey) || !id(reviewId) || typeof version !== "string" || !valid(window) ||
         ![rallies, shots, pendingHits, breaks].every(Array.isArray)) return null;
     const rows = rallies.slice().sort((a, b) => a?.startMs - b?.startMs);
     const ids = new Set();
@@ -90,7 +90,7 @@
       if (type !== "addPending" || !within(bounds, check.gap)) return null;
       return { ...action, bounds: range(bounds), status: "pending" };
     }
-    if (type === "preview" || type === "cancel") return action;
+    if (type === "preview") return action;
     if (!["adjust", "save"].includes(type) || !within(bounds, snapshot.window)) return null;
     if (snapshot.rallies.some(row => row.id !== check.rallyId && row.startMs < bounds.endMs && bounds.startMs < row.endMs)) return null;
     if (type === "save") {
@@ -103,17 +103,18 @@
     return { ...action, bounds: range(bounds), recheckOpening: true, recheckResult: true };
   }
 
-  // Bound to the preview that opened the full timeline, not its later selection.
-  // The host owns the draft and history stacks; pass its current proposed range
-  // for either edge gesture. A stale preview cannot write to a replacement match.
+  // The host retains the exact accepted preview action as activePreview(). A
+  // separate hit save can change the version without replacing this draft. Only
+  // discarding that same draft may bypass the saved evidence and version guard.
   function timeline(ticket, actions) {
     let closed = false;
     function send(type, bounds, fields) {
-      if (closed) return false;
-      const action = request(actions.current(), ticket, type, bounds, fields);
-      if (!action) return false;
+      if (closed || actions.activePreview() !== ticket) return false;
+      const current = actions.current();
+      if (current?.videoKey !== ticket.videoKey || current.reviewId !== ticket.reviewId) return false;
+      const action = type === "cancel" ? { type, ...ticketFor(ticket, ticket.check) } : request(current, ticket, type, bounds, fields);
+      if (!action || actions.dispatch(action) === false) return false;
       if (type === "cancel" || type === "save") closed = true;
-      actions.dispatch(action);
       return true;
     }
     return {
@@ -135,8 +136,7 @@
     function send(type) {
       const current = actions.current();
       if (!current || current.videoKey !== videoKey || current.reviewId !== reviewId || current.version !== version) return false;
-      actions.dispatch({ type, videoKey, reviewId, version });
-      return true;
+      return actions.dispatch({ type, videoKey, reviewId, version }) !== false;
     }
     return { undo: () => send("undo"), redo: () => send("redo") };
   }
@@ -166,18 +166,24 @@
       return ui.el("option", { value: key(check) }, [title + " at " + clock(row ? row[check.kind + "Ms"] : check.gap.startMs)]);
     }));
     const body = ui.el("div", { className: "bv-check-body" });
+    let selected;
     function show(check, navigate) {
       const ticket = ticketFor(snapshot, check);
       function send(type, bounds) {
         const action = request(actions.current(), ticket, type, bounds);
         if (!action) {
           status.textContent = "Timing or shots changed. Reopen Rally check.";
-          return;
+          return false;
         }
         status.textContent = "";
         if (type === "select") action.selectedCheckKey = key(check);
-        actions.dispatch(action, type === "preview" ? timeline(ticket, actions) : undefined);
+        return actions.dispatch(action, type === "preview" ? timeline(action, actions) : undefined) !== false;
       }
+      if (navigate && !send("select")) {
+        select.value = key(selected);
+        return;
+      }
+      selected = check;
       const { gap, saved, hits, kind } = check;
       const span = gap || saved;
       const title = gap ? "Break or missing rally?" : kind === "end" ? "Finish cut short?" :
@@ -187,15 +193,21 @@
         controls.appendChild(ui.button(label, { icon, size: "sm", variant, onClick: () => send(type, bounds) }));
       }
       if (gap) {
+        button("Show on timeline", "clock", "select", null, "primary");
         button("Mark break", "pause", "markBreak");
         button("Add pending rally", "plus", "addPending", gap);
       } else button("Preview timing", "clock", "preview", null, "primary");
-      const shown = hits.slice(0, 3).map(hit => `${hit.label} at ${clock(hit.atMs)}`);
-      if (hits.length > shown.length) shown.push(`${hits.length - shown.length} more`);
+      const describe = hit => `${hit.label} at ${clock(hit.atMs)}`;
+      const list = ui.el("div", {}, [hits.slice(0, 3).map(describe).join(", ") || "No saved hits in this gap."]);
+      if (hits.length > 3) {
+        list.appendChild(ui.el("details", {}, [
+          ui.el("summary", {}, [`Show ${hits.length - 3} more`]),
+          ui.el("div", {}, [hits.slice(3).map(describe).join(", ")])
+        ]));
+      }
       body.replaceChildren(ui.el("strong", {}, [title]),
         ui.el("div", {}, [(gap ? "Gap " : "Saved cut ") + clock(span.startMs) + "–" + clock(span.endMs)]),
-        ui.el("div", {}, [shown.join(", ") || "No saved hits in this gap."]), controls);
-      if (navigate) send("select");
+        list, controls);
     }
     select.addEventListener("change", () => show(checks[select.selectedIndex], true));
     const initial = checks.find(item => key(item) === snapshot.selectedCheckKey) || checks[0];

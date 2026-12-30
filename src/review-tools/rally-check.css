@@ -14,3 +14,4 @@
   margin-top: var(--sp-1);
 }
 .bv-rally-check [role="status"]:empty { display: none; }
+.bv-rally-check summary { cursor: pointer; }
