@@ -905,9 +905,11 @@ button:focus-visible, [tabindex]:focus-visible { outline: none; box-shadow: var(
 .bv-shot-mark[data-hit-mark] .dot { background: transparent; box-shadow: none; }
 .bv-shot-mark[data-hit-mark][aria-pressed=true] .dot { background: var(--lime-400); outline-style: dashed; }
 @container match (max-width: 580px) {
-  .bv-label-panel .bv-panel-header { display: grid; grid-template-columns: 1fr auto auto auto; }
+  .bv-label-panel .bv-panel-header { display: grid; grid-template-columns: 1fr auto auto auto auto; }
   .bv-label-panel .bv-panel-actions { display: contents; }
-  .bv-label-panel .bv-panel-header > svg, .bv-label-panel .bv-panel-time { display: none; }
+  .bv-label-panel .bv-panel-header > svg { display: none; }
+  .bv-label-panel .bv-panel-time { order: 0; }
+  .bv-label-panel.bv-panel-collapsed .bv-panel-header { grid-template-columns: 1fr auto auto auto; }
   .bv-label-panel .bv-hit-header { order: 1; grid-column: 1 / -1; grid-template-columns: minmax(100px, 1fr) 78px 80px; }
   .bv-label-panel .bv-hit-header [data-mark-hit] svg { display: inline-block; }
 }

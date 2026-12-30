@@ -405,9 +405,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 const matchFields = ['hitsByVideo', 'manualLabelsByVideo', 'labelUndoByVideo', 'sourceProvenanceByVideo',
   'rallyReviewsByVideo', 'scoresByVideo', 'rallyEstimateReceiptsByVideo', 'matchFormatsByVideo', 'openingsByVideo'];
 let writes = Promise.resolve();
-function currentOpenings(raw, key) {
+function currentOpenings(raw, key, requireActive) {
   const matches = item => (!item.videoKey || item.videoKey === key) && (!item.videoUrl || BVState.videoKeyForUrl(item.videoUrl) === key);
-  if (!(raw.videoKey || raw.videoUrl) || !matches(raw)) return null;
+  if (requireActive && (!(raw.videoKey || raw.videoUrl) || !matches(raw))) return null;
   const doc = BVRallyLabeler.normalizeDocument(BVState.rallyReviewForVideo(raw, key));
   if (!doc.source.videoKey || !matches(doc.source)) return null;
   const rows = BVRallyLabeler.shotRows(doc, true);
@@ -422,7 +422,7 @@ async function writeMatch(message) {
   const checks = latest.openingsByVideo?.[key] || {};
   if (message.type === 'CHECK_OPENING') {
     if (!key || message.version !== (versions[key] || '') || (checks[message.rally] || '') !== message.previous) return false;
-    const signature = currentOpenings(latest, key)?.get(message.rally);
+    const signature = currentOpenings(latest, key, true)?.get(message.rally);
     if (!signature || signature !== (message.signature || message.previous)) return false;
     const next = { ...checks };
     if (message.signature) next[message.rally] = message.signature;
