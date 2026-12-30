@@ -143,10 +143,12 @@
       return el("label", {}, [label, select]);
     }
 
-    function inspect(group, row, notify) {
+    function inspect(group, notify) {
+      const row = group.current;
       filters.childNodes.forEach((button, i) => button.setAttribute("aria-pressed", String(group === groups[i])));
       const point = picker("Rally", group.rows, row, next => {
-        inspect(group, next, true);
+        group.current = next;
+        inspect(group, true);
         detail.querySelector("select").focus();
       });
       detail.replaceChildren(point);
@@ -157,10 +159,9 @@
         detail.append(el("strong", {}, [`${name(server)} served. ${name(hitter)} played shot three.`]));
         const opposite = groups.find(g => g.role !== group.role && g.role !== "unknown");
         if (opposite) {
-          let second = opposite.rows[0];
           detail.append(el("div", { className: "bv-doubles-pair" }, [
-            picker(`Compare with ${roles[opposite.role].toLowerCase()}`, opposite.rows, second, next => { second = next; }),
-            ui.button("Compare", { icon: "layout", onClick: () => actions.compare(row.rallyId, second.rallyId) })
+            picker(`Compare with ${roles[opposite.role].toLowerCase()}`, opposite.rows, opposite.current, next => { opposite.current = next; }),
+            ui.button("Compare", { icon: "layout", onClick: () => actions.compare(row.rallyId, opposite.current.rallyId) })
           ]));
         }
         const ref = reference(snapshot, row);
@@ -180,11 +181,11 @@
     }
     groups.forEach(group => {
       const { role, wins, rows } = group;
+      group.current = rows.find(row => row.rallyId === snapshot.selectedRallyId) || rows[0];
       const count = wins === null ? `${rows.length} excluded` : `${wins}/${rows.length} won`;
-      filters.append(ui.button(`${roles[role]} · ${count}`, { onClick: () => inspect(group, rows[0], true) }));
+      filters.append(ui.button(`${roles[role]} · ${count}`, { onClick: () => inspect(group, true) }));
     });
-    const group = selected || groups[0];
-    inspect(group, group.rows.find(row => row.rallyId === snapshot.selectedRallyId) || group.rows[0], false);
+    inspect(selected || groups[0], false);
     return view;
   }
 

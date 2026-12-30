@@ -61,3 +61,49 @@ test('Suggested cover stays inside the serving half with the net above the basel
   assert.deepEqual(doubles.courtPoint(court, 111.5, 150.25), { x: .5, y: .25 });
   assert.deepEqual(doubles.courtPoint(court, 250, 320), { x: 1, y: 1 });
 });
+
+// Comparison regression: changing one rally or switching roles must not replace the other pick.
+test('Doubles compares both selected rallies in the active role order', async t => {
+  await import('../src/ui.js');
+  class Element {
+    nodeType = 1;
+    childNodes = [];
+    constructor(tag) { this.tag = tag; }
+    append(...nodes) { this.childNodes.push(...nodes); }
+    appendChild(node) { this.append(node); }
+    replaceChildren(...nodes) { this.childNodes = nodes; }
+    setAttribute(key, value) { this[key] = value; }
+    addEventListener(event, handler) { this['on' + event] = handler; }
+    focus() {}
+    all() { return [this, ...this.childNodes.flatMap(node => node.all())]; }
+    querySelector(tag) { return this.all().find(node => node.tag === tag); }
+    get text() { return this.textContent || this.childNodes.map(node => node.text).join(''); }
+  }
+  const previous = globalThis.document;
+  t.after(() => { if (previous) globalThis.document = previous; else delete globalThis.document; });
+  globalThis.document = {
+    createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag),
+    createTextNode: text => Object.assign(new Element('#text'), { textContent: text })
+  };
+  const pairs = [];
+  const id = number => snapshot.eligibleOpenings.find(row => row.number === number).rallyId;
+  const view = doubles.render({ ...snapshot, selectedRallyId: id(8) }, {
+    select() {}, compare: (...pair) => pairs.push(pair)
+  });
+  function pick(label, number) {
+    const field = view.all().find(node => node['aria-label'] === label);
+    field.value = id(number);
+    field.onchange();
+  }
+  const click = label => view.all().find(node => node.tag === 'button' && node.text.startsWith(label)).onclick();
+  pick('Compare with server', 14);
+  pick('Rally', 15);
+  click('Compare');
+  click('Partner');
+  click('Compare');
+  click('Server');
+  click('Compare');
+  pick('Rally', 7);
+  click('Compare');
+  assert.deepEqual(pairs, [[id(15), id(14)], [id(15), id(14)], [id(14), id(15)], [id(7), id(15)]]);
+});
