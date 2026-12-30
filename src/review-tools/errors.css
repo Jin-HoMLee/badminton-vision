@@ -1,0 +1,26 @@
+.bv-errors {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  color: var(--text-body);
+  font: var(--type-ui-sm);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.bv-errors strong { color: var(--text-primary); font: var(--type-ui); font-weight: 600; }
+.bv-errors .bv-errors-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.bv-errors .bv-errors-row:empty { display: none; }
+.bv-errors label { display: grid; gap: 6px; min-width: 0; }
+.bv-errors select {
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  font: inherit;
+}
+.bv-errors .bv-button { height: auto; min-height: 36px; max-width: 100%; white-space: normal; padding: 6px 10px; }
+.bv-errors .bv-button[aria-pressed="true"] { background: var(--lime-tint); color: var(--lime-500); border-color: currentColor; }
+.bv-errors :is(button, select):focus-visible { outline: 2px solid var(--lime-500); outline-offset: 2px; }
