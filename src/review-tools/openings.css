@@ -1,0 +1,52 @@
+.bv-openings {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font: var(--type-ui-sm);
+  color: var(--text-body);
+  font-variant-numeric: tabular-nums;
+}
+.bv-openings :is(h3, strong) { color: var(--text-primary); margin: 0; }
+.bv-openings svg { vertical-align: middle; }
+.bv-openings .bo-filters {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
+}
+.bv-openings :is(label, select, button, .bv-button-label) { min-width: 0; max-width: 100%; white-space: normal; }
+.bv-openings select {
+  display: block;
+  width: 100%;
+  font: inherit;
+  color: var(--text-primary);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 6px;
+}
+.bv-openings :is(button, select, summary) { min-height: 36px; height: auto; cursor: pointer; }
+.bv-openings :focus-visible { outline: 2px solid var(--lime-400); outline-offset: 2px; }
+.bv-openings summary { padding-block: 10px; line-height: 1.65; }
+.bv-openings summary strong { color: var(--lime-400); font-size: 1.15em; }
+.bv-openings :is(details, .bo-row, li) { border-top: 1px solid var(--border-subtle); }
+.bv-openings :is(.bo-actions, .bo-row, .bo-clock) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding-block: 6px;
+}
+.bv-openings .bo-actions { align-items: end; }
+.bv-openings .bo-list { max-height: 22rem; overflow: auto; padding: 4px; }
+.bv-openings.bo-compare { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-block: 12px; }
+.bv-openings.bo-compare ol {
+  display: grid;
+  grid-template-rows: subgrid;
+  list-style: decimal inside;
+  padding: 0;
+  margin: 0;
+}
+.bv-openings.bo-compare li { padding-top: 6px; }
+.bv-openings.bo-compare button { padding: 4px 6px; gap: 4px; font: inherit; }
+.bv-openings.bo-compare > div { min-width: 0; }
