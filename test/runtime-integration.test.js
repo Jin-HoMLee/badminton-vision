@@ -154,22 +154,20 @@ test('packed source includes a local offscreen document and fixture analyzer', (
   assert.equal(manifest.minimum_chrome_version, '148');
   assert.equal(manifest.content_security_policy.extension_pages, "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'");
   assert.deepEqual(manifest.content_scripts[0].js, ['content.bundle.js']);
-  const packedHtmlPath = path.join(__dirname, '..', 'dist/offscreen/offscreen.html');
-  if (fs.existsSync(packedHtmlPath)) {
-    assert.match(fs.readFileSync(packedHtmlPath, 'utf8'), /fixture-model\.js/);
-    assert.match(fs.readFileSync(packedHtmlPath, 'utf8'), /movenet-adapter\.js/);
-    assert.match(fs.readFileSync(packedHtmlPath, 'utf8'), /lite-openpose-adapter\.js/);
-    assert.match(fs.readFileSync(packedHtmlPath, 'utf8'), /efficientdet-racket-adapter\.js/);
-    assert.equal(fs.existsSync(path.join(__dirname, '..', 'dist/offscreen/analyzer.js')), true);
-    assert.equal(fs.existsSync(path.join(__dirname, '..', 'dist/offscreen/movenet-adapter.js')), true);
-    assert.equal(fs.existsSync(path.join(__dirname, '..', 'dist/offscreen/lite-openpose-adapter.js')), true);
-    assert.equal(fs.existsSync(path.join(__dirname, '..', 'dist/offscreen/efficientdet-racket-adapter.js')), true);
-    assert.equal(fs.existsSync(path.join(__dirname, '..', 'dist/offscreen/vendor/lite-openpose/pose_256.tflite')), true);
-    assert.equal(fs.existsSync(path.join(__dirname, '..', 'dist/offscreen/vendor/efficientdet-lite0/efficientdet_lite0.tflite')), true);
-    assert.equal(fs.existsSync(path.join(__dirname, '..', 'dist/offscreen/vendor/efficientdet-lite0/MODEL-NOTICE.md')), true);
-    assert.equal(fs.existsSync(path.join(__dirname, '..', 'dist/offscreen/vendor/litert/litert_wasm_internal.wasm')), true);
-    assert.equal(fs.existsSync(path.join(__dirname, '..', 'dist/background/service-worker.js')), true);
-  }
+  const packedHtml = fs.readFileSync(path.join(__dirname, '..', 'dist/offscreen/offscreen.html'), 'utf8');
+  assert.match(packedHtml, /fixture-model\.js/);
+  assert.match(packedHtml, /movenet-adapter\.js/);
+  assert.match(packedHtml, /lite-openpose-adapter\.js/);
+  assert.match(packedHtml, /efficientdet-racket-adapter\.js/);
+  assert.equal(fs.existsSync(path.join(__dirname, '..', 'dist/offscreen/analyzer.js')), true);
+  assert.equal(fs.existsSync(path.join(__dirname, '..', 'dist/offscreen/movenet-adapter.js')), true);
+  assert.equal(fs.existsSync(path.join(__dirname, '..', 'dist/offscreen/lite-openpose-adapter.js')), true);
+  assert.equal(fs.existsSync(path.join(__dirname, '..', 'dist/offscreen/efficientdet-racket-adapter.js')), true);
+  assert.equal(fs.existsSync(path.join(__dirname, '..', 'dist/offscreen/vendor/lite-openpose/pose_256.tflite')), true);
+  assert.equal(fs.existsSync(path.join(__dirname, '..', 'dist/offscreen/vendor/efficientdet-lite0/efficientdet_lite0.tflite')), true);
+  assert.equal(fs.existsSync(path.join(__dirname, '..', 'dist/offscreen/vendor/efficientdet-lite0/MODEL-NOTICE.md')), true);
+  assert.equal(fs.existsSync(path.join(__dirname, '..', 'dist/offscreen/vendor/litert/litert_wasm_internal.wasm')), true);
+  assert.equal(fs.existsSync(path.join(__dirname, '..', 'dist/background/service-worker.js')), true);
 });
 
 test('offscreen selects the cleared local analyzer when its package script is present', () => {

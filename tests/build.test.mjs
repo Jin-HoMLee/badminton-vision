@@ -1,16 +1,11 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
-import { dirname, join, relative, sep } from "node:path";
+import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
-import { promisify } from "node:util";
 import { test } from "node:test";
 
-const execFileAsync = promisify(execFile);
-const root = dirname(fileURLToPath(import.meta.url));
-const projectRoot = dirname(root);
-const dist = join(projectRoot, "dist");
+const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 const manifestIcons = {
   "16": "design-system/assets/icon-16.png",
   "32": "design-system/assets/icon-32.png",
@@ -172,9 +167,9 @@ function assertValidSvg(source, file) {
   assert.equal(roots, 1, `${file} has exactly one root`);
 }
 
+// npm test builds once before starting workers. Rebuilding here can delete
+// the offscreen models between another worker's checks.
 test("production build contains only local runtime design-system assets", async () => {
-  await execFileAsync(process.execPath, ["scripts/build.mjs"], { cwd: projectRoot });
-
   assert.deepEqual((await listFiles(dist)).sort(), expectedFiles.sort());
   const manifest = JSON.parse(await readFile(join(dist, "manifest.json"), "utf8"));
   assert.equal(manifest.manifest_version, 3);
