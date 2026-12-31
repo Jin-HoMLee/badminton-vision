@@ -484,10 +484,12 @@ async function writeMatch(message) {
     next.manualLabels = BVState.labelsForVideo(next, next.videoKey);
     next.lastEdit = next.labelUndoByVideo[next.videoKey] || null;
   }
-  if (edit && Object.keys(next.openingsByVideo[key] || {}).length) {
+  if (edit && (message.replacement || (latest.reviewEpochs?.[key] || '') !== (next.reviewEpochs[key] || ''))) {
+    next.openingsByVideo[key] = {};
+  } else if (edit && Object.keys(next.openingsByVideo[key] || {}).length) {
     const openings = currentOpenings(next, key, 'specified');
     for (const [id, signature] of Object.entries(next.openingsByVideo[key])) {
-      if ((!message.replacement && signature !== checks[id]) || signature !== openings?.get(id)) delete next.openingsByVideo[key][id];
+      if (signature !== checks[id] || signature !== openings?.get(id)) delete next.openingsByVideo[key][id];
     }
   }
   await chrome.storage.local.set({ bvState: next });

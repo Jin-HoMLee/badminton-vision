@@ -32,7 +32,12 @@ class Element {
   replaceChildren(...children) { this.children = children; }
   setAttribute(name, value) { this[name] = value; }
   getAttribute(name) { return this[name] ?? null; }
-  addEventListener(name, fn) { this[name] = fn; }
+  querySelector(tag) { return this.nodes.find(node => node.tag === tag) || null; }
+  addEventListener(name, fn) {
+    const prior = this[name];
+    this[name] = prior ? event => { prior.call(this, event); fn.call(this, event); } : fn;
+  }
+  dispatchEvent(event) { this[event.type]?.(event); return !event.defaultPrevented; }
   get text() { return this.children.map(child => child.text).join(""); }
   get nodes() { return [this, ...this.children.flatMap(child => child.nodes || [])]; }
 }
@@ -43,7 +48,7 @@ function summary(initial = saved()) {
   let notify;
   const storage = { bvState: initial, bvRuntimeStatus: { resultKind: "runtime-integration-probe" } };
   const reads = [];
-  const context = vm.createContext({ URL, URLSearchParams, Blob, setTimeout,
+  const context = vm.createContext({ URL, URLSearchParams, Blob, Event, setTimeout,
     location: { search: `?from=${encodeURIComponent(initial.videoUrl)}` },
     chrome: { storage: { local: { get: (_, callback) => reads.push(callback) }, onChanged: { addListener: fn => { notify = fn; } } } },
     document: {
@@ -832,14 +837,14 @@ test("bookmark picker survives refresh and a dirty question cannot overwrite ano
   const fold = page.app.nodes.find(n => n.tag === "details" && n.text.includes("Bookmarks"));
   fold.open = true; fold.toggle();
   const picker = () => page.app.nodes.find(n => n["aria-label"] === "Rally to bookmark");
-  const field = () => page.app.nodes.find(n => n.tag === "textarea");
-  const type = text => { field().value = text; field().input(); };
+  const field = () => page.app.querySelector("textarea");
+  const type = text => { field().value = text; field().dispatchEvent(new Event("input")); };
   picker().change({ target: { value: "serve-196" } });
   type("Draft"); type("");
   state.reviewNotesByVideo = { [key]: { schema: 1, revision: 1, bookmarks: { videoKey: key, items: [], question: "Who covers?" } } };
   page.refresh();
-  assert.equal(picker().value, "serve-196");
   assert.equal(field().value, "Who covers?");
+  assert.equal(picker().value, "serve-196");
   type("At the net?");
   state.reviewNotesByVideo[key].bookmarks.question = "When do I move?";
   state.reviewNotesByVideo[key].revision++;

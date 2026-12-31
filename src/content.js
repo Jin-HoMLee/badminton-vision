@@ -2397,8 +2397,7 @@
     // Only replacement crosses review identities. Ordinary timing undo must
     // not rewind independent scoring edits made since the timing change.
     return { document: rallyApi.clone(doc), replacement: replacement, scores: replacement ? scoreBook() : null,
-      review: replacement && { epoch: state.reviewEpochs?.[activeVideoKey] || "", notes: state.reviewNotesByVideo?.[activeVideoKey],
-        checks: state.openingsByVideo?.[activeVideoKey] || {} } };
+      review: replacement && { epoch: state.reviewEpochs?.[activeVideoKey] || "", notes: state.reviewNotesByVideo?.[activeVideoKey] } };
   }
   function recordRallyHistory(previous, next, replacement) {
     if (!previous || !next || (!replacement && rallyDocumentsEqual(previous, next))) return;
@@ -2426,14 +2425,15 @@
       }
       if (options.replacement) {
         var notes = state.reviewNotesByVideo?.[activeVideoKey];
-        var restored = options.restore || { epoch: crypto.randomUUID(), checks: {},
+        var restored = options.restore || { epoch: crypto.randomUUID(),
           notes: notes?.bookmarks && { schema: 1, bookmarks: notes.bookmarks } };
         // Coalesced imports still replace the first saved base, not an intermediate draft.
         var base = replacements.get(activeVideoKey)?.base ?? notes?.revision ?? 0;
         replacements.set(activeVideoKey, { base: base, notes: restored.notes || null });
         state.reviewEpochs = Object.assign({}, state.reviewEpochs, { [activeVideoKey]: restored.epoch });
         state.reviewNotesByVideo = Object.assign({}, state.reviewNotesByVideo, { [activeVideoKey]: restored.notes });
-        state.openingsByVideo = Object.assign({}, state.openingsByVideo, { [activeVideoKey]: restored.checks });
+        // Returning to the same bounds cannot establish that no contact was skipped.
+        state.openingsByVideo = Object.assign({}, state.openingsByVideo, { [activeVideoKey]: {} });
       }
       rallyBase = null;
       reconcileScores(normalized, options);
