@@ -259,9 +259,12 @@ async function createSession({ storedState = null } = {}) {
       getURL: (path) => `chrome-extension://test/${path}`,
       getManifest: () => ({ name: "Badminton Vision", version: "0.1.0" }),
       sendMessage: (message, callback) => {
-        if (message && message.action === "detectHoughLines") sent.push(message);
+        const detection = message?.action === "detectHoughLines";
+        if (detection) sent.push(message);
         const reply = respond && respond(message);
-        callback?.(reply);
+        // The burst arms its watchdog only after sendMessage returns.
+        if (detection) queueMicrotask(() => callback?.(reply));
+        else callback?.(reply);
       },
       onMessage: { addListener: (listener) => { onMessage = listener; } }
     },
@@ -372,6 +375,7 @@ test("seeding start runs one bounded burst of detection passes then stops", asyn
   session.flushStorage();
   session.onMessageSafe({ type: "START_SEED", requestId: "burst-start-1" });
   assert.ok(session.seedLayer(), "court seeding is active");
+  assert.equal(session.houghCtx()?.strokes ?? 0, 0, "an inline detection reply must not draw guidance during dispatch");
 
   // One burst of 4 temporally spaced passes fires after seeding starts.
   await until(() => session.sent.length === 4, { what: "burst to dispatch all 4 passes" });
