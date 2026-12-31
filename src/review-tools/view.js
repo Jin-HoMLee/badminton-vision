@@ -44,7 +44,7 @@
       }
       function save(kind, value, id, key, undo = false) {
         if (page !== local || !host.ready(match) || page.busy) return notice('Finish the current save first.');
-        if (kind === 'bookmarks' && value.question !== undefined && questionConflict()) return notice('Question changed in another tab. Keep the saved version or copy your draft first.');
+        if (kind === 'bookmarks' && value.question !== undefined && questionConflict()) return false;
         const command = { context: context(match), kind, value, id, key, remove: undo };
         const next = root.BVMatchTools.update(match, command);
         if (!next) return notice('Check the latest rally before saving.');
@@ -52,10 +52,15 @@
         const previous = kind === 'bookmarks' ? old.bookmarks || { items: [], question: '' } :
           kind === 'errors' ? old.errors?.[id] || null : value;
         panel.inert = page.busy = true;
-        notice('Saving…');
+        const questionOnly = kind === 'bookmarks' && !undo && value.question !== undefined;
+        if (questionOnly) status.textContent = 'Saving…';
+        else notice('Saving…');
         function finish(ok) {
           page.busy = false;
-          if (!ok) {
+          if (!ok && questionOnly) {
+            // The draft owns its retry. A separate failed edit still owns the general warning.
+            status.textContent = page.notice || '';
+          } else if (!ok) {
             page.failed = command;
             notice('Not saved. Check the latest rally and try again.');
           } else {
@@ -109,15 +114,20 @@
         return host.open(rally, match, seek, notice);
       }
       const actions = { openEditor: r => open(r), goToServe: r => open(r, true) };
+      const questionFeedback = el('div');
+      function clearQuestion() {
+        delete page.draft;
+        questionFeedback.replaceChildren();
+      }
       const marks = {
         question: host.question,
         draft(text, saved) {
-          if (text === saved) delete page.draft;
+          if (text === saved) clearQuestion();
           else page.draft = { text, base: page.draft?.base ?? saved };
         },
         restore(field, count, saved) {
           if (!page.draft) return;
-          if (page.draft.text === saved) { delete page.draft; return; }
+          if (page.draft.text === saved) { clearQuestion(); return; }
           field.value = page.draft.text;
           count.textContent = `${field.value.length}/120`;
         },
@@ -175,14 +185,15 @@
         if (current) show(current.id);
         const view = root.BVBookmarks.render({ ...match, canUndoBookmarks: canUndo('bookmarks') }, marks);
         view.id = 'bookmarks';
+        if (page.draft) view.appendChild(questionFeedback);
         if (page.draft && !questionConflict()) {
-          view.appendChild(el('p', { role: 'status' }, 'Practice question not saved.'));
-          view.appendChild(button('Retry note', { onClick() {
+          questionFeedback.appendChild(el('p', { role: 'status' }, 'Practice question not saved.'));
+          questionFeedback.appendChild(button('Retry note', { onClick() {
             return page.draft && save('bookmarks', { question: page.draft.text });
           } }));
         } else if (page.draft) {
-          view.appendChild(el('p', { role: 'alert' }, ['Question changed in another tab. Saved: ', match.annotations.bookmarks?.question || '(empty)']));
-          view.appendChild(button('Use saved question', { onClick() { delete page.draft; page.notice = ''; page.failed = null; host.refresh(); } }));
+          questionFeedback.appendChild(el('p', { role: 'alert' }, ['Question changed in another tab. Saved: ', match.annotations.bookmarks?.question || '(empty)']));
+          questionFeedback.appendChild(button('Use saved question', { onClick() { clearQuestion(); host.refresh(); } }));
         }
         return el('div', {}, [match.rallies.length ? pick('Rally to bookmark', current?.id || '', show) : null, toggle, view]);
       });

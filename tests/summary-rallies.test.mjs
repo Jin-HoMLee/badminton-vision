@@ -922,3 +922,46 @@ test("an unsaved question keeps its own retry after a bookmark succeeds", async 
   assert.equal(saved().items.length, 1);
   assert.doesNotMatch(page.app.text, /Practice question not saved/);
 });
+
+// A clean question emits no change event on blur, so the input event must retire its own recovery controls.
+test("reverting a failed question clears its retry without discarding a failed bookmark", async () => {
+  const state = savedPractice(), key = state.videoKey;
+  state.reviewNotesByVideo = { [key]: { schema: 1, bookmarks: { videoKey: key, items: [], question: "Cover the net?" } } };
+  const page = summary(state), worker = matchWorker(page.storage);
+  let response;
+  page.chrome.runtime = { sendMessage(message, callback) { response = worker.send(message).then(callback); } };
+  const fold = page.app.nodes.find(n => n.tag === "details" && n.text.includes("Bookmarks"));
+  fold.open = true; fold.toggle();
+  const field = () => page.app.querySelector("textarea");
+  const type = text => { field().value = text; field().dispatchEvent(new Event("input")); };
+  worker.failNext();
+  type("Who takes the lift?"); field().change(); await response; page.respond();
+  assert.ok(page.button("Retry note"));
+  type("Cover the net?");
+  assert.equal(page.button("Retry note"), undefined);
+  assert.doesNotMatch(page.app.text, /not saved/i);
+  worker.failNext();
+  page.button("Bookmark").click(); await response; page.respond();
+  type("Move forward?"); type("Cover the net?");
+  page.button("Retry note").click(); await response; page.respond();
+  const saved = page.storage.bvState.reviewNotesByVideo[key].bookmarks;
+  assert.equal(saved.items.length, 1);
+  assert.equal(saved.question, "Cover the net?");
+});
+
+// Reviewed rallies use the same number as the editor; exports retain the immutable addition ID.
+test("added rallies show a number and time while CSV keeps the saved identity", async () => {
+  const { state, doc, labels } = comparison();
+  const id = crypto.randomUUID();
+  state.rallyReviewsByVideo[state.videoKey] = labeler.addInterval(labeler.normalizeDocument(doc), 1184, 1191, { ...doc.intervals[0], id });
+  labels.push({ eventId: "serve-added", startSec: 1184, shot: "Serve", player: "A" },
+    { eventId: "overrun", startSec: 1189, endSec: 1192, shot: "Lift", player: "B" });
+  const page = manualPage(state);
+  const table = page.app.nodes.find(n => n["aria-label"] === "Reviewed rallies");
+  const rally = table.nodes.find(node => node.tag === "tr" && node.children[0]?.text === "Rally 2");
+  assert.equal(rally?.children[1].text, "19:44.000");
+  assert.match(page.controls()[1]["aria-label"], /Rally 2 · 19:44\.000/);
+  assert.match(page.open(3), /Ends after Rally 2/);
+  assert.ok(!page.app.text.includes(id));
+  assert.ok((await page.csv("Rallies")).includes(`${id},1184.000,1191.000,`));
+});

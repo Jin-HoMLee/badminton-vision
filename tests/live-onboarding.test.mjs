@@ -2797,7 +2797,11 @@ test("developer rally widget edits, zooms, scrolls, adds, removes, and seeks onl
   const additionId = editor.getAttribute("data-bso-rally-editor");
   const addedBar = panel.querySelector('[data-bso-rally-interval="' + additionId + '"]');
   assert.deepEqual(addedBar.querySelectorAll(".bv-rally-edge").map(edge => edge.getAttribute("aria-label")),
-    ["Resize start of " + additionId, "Resize end of " + additionId]);
+    ["Resize start of Rally 2", "Resize end of Rally 2"]);
+  const addedTime = editor.querySelector("[data-bso-rally-start-input]").value;
+  assert.ok(textOf(editor.querySelector(".bv-rally-editor-heading")).includes("Rally 2 · " + addedTime));
+  assert.ok(addedBar.getAttribute("aria-label").startsWith("Rally 2 from " + addedTime));
+  assert.ok(!textOf(panel.querySelector("[data-bso-rally-unresolved-list]")).includes(additionId));
   editor.querySelector("[data-bso-rally-comment]").value = "A second rally is visible at this media time.";
   editor.querySelector("[data-bso-rally-verifier]").value = "worker-test";
   editor.querySelector("[data-bso-rally-date]").value = "2026-09-20";

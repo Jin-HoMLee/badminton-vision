@@ -109,8 +109,11 @@ YouTube controls.
 - Every edit is clamped to the review window and enforces `start < end`.
   Changing seconds reopens comment/verifier/date evidence.
 
-**Add missing rally** creates a stable `source-id:addition-NNN` interval around
-the observed media time and persists it immediately. **Remove false positive**
+**Add missing rally** saves an interval at the observed media time. Both this
+and **Add pending rally** give each new addition a fresh, stable UUID, even
+when its times match an undone rally. Restoring the same rally through history
+preserves its ID. The editor and summary show rally numbers and times instead.
+**Remove false positive**
 turns either a proposed or added interval into a durable removal kept at the
 same start/end on the timeline (red, labeled removed) and requires the same
 non-empty comment/Reviewed by/date evidence as an approval so later analysis

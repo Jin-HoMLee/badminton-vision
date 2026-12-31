@@ -241,11 +241,11 @@
     disclosures.set(key, { button: button, panel: panel });
     return button;
   }
-  function labelDisclosure(items, rallyId, columns) {
+  function labelDisclosure(items, rallyId, columns, rallyName) {
     var key = rallyId == null ? "apart" : "row:" + rallyId;
     var id = "saved-labels-" + disclosures.size;
     var count = items.length + (items.length === 1 ? " label" : " labels");
-    var title = rallyId == null ? "Not grouped (" + items.length + ")" : count + " for " + rallyId;
+    var title = rallyId == null ? "Not grouped (" + items.length + ")" : count + " for " + rallyName;
     var time = window.BVRallyLabeler.formatSeconds;
     var list = ui.el("ul", { className: "bv-saved-labels", "aria-label": title }, items.map(function (item) {
       var record = item.record;
@@ -362,9 +362,11 @@
         ui.stat("Average", seconds(model.totals.mean), "s"), ui.stat("Longest", seconds(model.totals.longest), "s")
       ]));
     }
+    var additions = new Set(model.rows.filter(function (row) { return row.action === "addition"; }).map(function (row) { return row.rally_id; }));
+    function rallyName(id) { return additions.has(id) ? "Rally " + scores.get(id).number : id; }
     var breakdown;
     if (model.checkable && model.checkable.length) {
-      breakdown = window.BVAnalysis.groupLabels(model.checkable, records);
+      breakdown = window.BVAnalysis.groupLabels(model.checkable, records, rallyName);
       details.push(openingCheck(breakdown.groups, model.intervalIds));
     }
     if (selectedOpening && model.checkable && !model.checkable.length) details.push(openingCheck([], model.intervalIds));
@@ -377,14 +379,15 @@
       if (records.length) labels.push("Manual labels");
       var body = [];
       model.rows.forEach(function (row, i) {
-        var cells = [row.rally_id, time(row.start_sec), time(row.end_sec), seconds(row.duration) + " s", actions[row.action]];
+        var score = scores.get(row.rally_id);
+        var name = rallyName(row.rally_id);
+        var cells = [name, time(row.start_sec), time(row.end_sec), seconds(row.duration) + " s", actions[row.action]];
         if (scored) {
-          var score = scores.get(row.rally_id);
           var result = score.result === "let" ? "Let" : score.result ? score.result + " won" : "";
           cells.push(score.stale ? "Check score" : [score.game ? "Game " + score.game : "", score.before?.join("–"), result].filter(Boolean).join(" · ") || "–");
         }
         var items = breakdown.groups[i].items;
-        var disclosure = items && items.length ? labelDisclosure(items, row.rally_id, labels.length) : null;
+        var disclosure = items && items.length ? labelDisclosure(items, row.rally_id, labels.length, row.action === "addition" ? name + " · " + time(row.start_sec) : name) : null;
         if (records.length) cells.push(disclosure ? disclosure.button : "None");
         body.push(ui.el("tr", {}, cells.map(function (cell, index) { return ui.el("td", { "data-label": labels[index] }, [cell]); })));
         var tr = body[body.length - 1];
