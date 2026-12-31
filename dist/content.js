@@ -220,6 +220,7 @@
     var version = latest.matchVersions?.[key] || "";
     var pending = pendingWrites.get(key);
     if (pending) {
+      if (pending.edit && window.BVMatchTools.matchesEditBase(latest, pending.edit)) return;
       if (pending.version !== version || pending.checks !== JSON.stringify(latest.openingsByVideo?.[key] || {})) pending.external = latest;
       else { pending.external = null; pending.acknowledged = true; }
       return;
@@ -321,7 +322,7 @@
     }
     // Notifications may arrive before the reply. Only the worker's acknowledgement
     // advances the base of the next edit; failed writes can retry the same version.
-    var job = { dirty: Boolean(message.version), version: message.version || state.matchVersions?.[key] || "", checks: checks, callbacks: [] };
+    var job = { edit: message.version && message, dirty: Boolean(message.version), version: message.version || state.matchVersions?.[key] || "", checks: checks, callbacks: [] };
     pendingWrites.set(key, job);
     if (key === activeVideoKey) syncHitStatus();
     function finish(ok, checked) {
@@ -330,8 +331,7 @@
       if (!ok && workerBacked && !job.acknowledged && !checked && !job.external && !extensionContextInvalidated) {
         try {
           chrome.storage.local.get(["bvState"], function (result) {
-            if (result?.bvState && (message.gaps?.length || message.replacement)) job.external = result.bvState;
-            if (result?.bvState && (result.bvState.matchVersions?.[key] || "") !== message.previous) receiveMatch(key, result.bvState);
+            if (result?.bvState) receiveMatch(key, result.bvState);
             finish(false, true);
           });
           return;
@@ -2629,8 +2629,7 @@
   function addReviewInterval(start, end) {
     // Undo frees the next sequential addition ID. Never reuse a retired note's
     // identity, even when the new addition has exactly the same bounds.
-    var notes = state.reviewNotesByVideo?.[activeVideoKey];
-    return rallyApi.addInterval(rallyDocument, start, end, notes ? { id: crypto.randomUUID() } : {});
+    return rallyApi.addInterval(rallyDocument, start, end, { id: crypto.randomUUID() });
   }
   function addMissingRally() {
     if (blockedReview() || rallyBase || rallyGesture || protectDraft()) return;

@@ -10512,6 +10512,22 @@
       return { reviewId: match.reviewId, intervalId: rally.id, startMs: rally.startMs, endMs: rally.endMs };
     }
 
+    // The worker and the editor must distinguish a rejected stale write from a
+    // storage failure on the same base, including note-only changes to a gap.
+    function matchesEditBase(raw, message) {
+      const { key, reviewBase, previous, checks, replacement, gaps } = message;
+      if (previous !== (raw.matchVersions?.[key] || '') || !same(checks, raw.openingsByVideo?.[key] || {})) return false;
+      if (reviewBase && !same(reviewBase, [raw.reviewEpochs?.[key] || '', raw.rallyReviewsByVideo?.[key] || null])) return false;
+      if (replacement) {
+        const saved = raw.reviewNotesByVideo?.[key];
+        if ((saved?.revision || 0) !== replacement.base || (saved && saved.schema !== 1)) return false;
+      }
+      if (!gaps?.length) return true;
+      const match = snapshot(raw, key, 'specified');
+      const available = match && root.BVRallyCheck.inspect(match);
+      return gaps.every(({ gap }) => available?.some(item => item.gap && same(item.gap, gap)));
+    }
+
     // Reconstruct proposals from the worker's saved evidence, not the sender's view.
     function update(match, command) {
       if (!match || !same(context(match), command.context)) return null;
@@ -10558,7 +10574,7 @@
       } else return null;
       return notes;
     }
-    root.BVMatchTools = { snapshot, doubles, context, ref, update, same };
+    root.BVMatchTools = { snapshot, doubles, context, ref, update, same, matchesEditBase };
   })(globalThis);
 
 /* src/review-tools/view.js */
@@ -10603,10 +10619,12 @@
         panel.inert = !!page.busy;
         const status = el('div', { role: 'status' }, page.notice || '');
         function notice(text) { page.notice = status.textContent = text; return false; }
+        function questionConflict() {
+          return page.draft && page.draft.base !== (match.annotations.bookmarks?.question || '');
+        }
         function save(kind, value, id, key, undo = false) {
           if (page !== local || !host.ready(match) || page.busy) return notice('Finish the current save first.');
-          if (kind === 'bookmarks' && value.question !== undefined && page.draft &&
-              page.draft.base !== (match.annotations.bookmarks?.question || '')) return notice('Question changed in another tab. Keep the saved version or copy your draft first.');
+          if (kind === 'bookmarks' && value.question !== undefined && questionConflict()) return notice('Question changed in another tab. Keep the saved version or copy your draft first.');
           const command = { context: context(match), kind, value, id, key, remove: undo };
           const next = root.BVMatchTools.update(match, command);
           if (!next) return notice('Check the latest rally before saving.');
@@ -10641,7 +10659,10 @@
         }
         function canUndo(kind) {
           const item = page.undo[kind];
-          return item && same(item.after, match.annotations[kind]);
+          if (kind === 'bookmarks' && questionConflict()) return false;
+          return item && same(item.after, match.annotations[kind]) && Boolean(root.BVMatchTools.update(match, {
+            context: context(match), kind, value: item.previous, id: item.id, key: item.key, remove: true
+          }));
         }
         function undo(kind) {
           const item = page.undo[kind];
@@ -10734,7 +10755,12 @@
           if (current) show(current.id);
           const view = root.BVBookmarks.render({ ...match, canUndoBookmarks: canUndo('bookmarks') }, marks);
           view.id = 'bookmarks';
-          if (page.draft && page.draft.base !== (match.annotations.bookmarks?.question || '')) {
+          if (page.draft && !questionConflict()) {
+            view.appendChild(el('p', { role: 'status' }, 'Practice question not saved.'));
+            view.appendChild(button('Retry note', { onClick() {
+              return page.draft && save('bookmarks', { question: page.draft.text });
+            } }));
+          } else if (page.draft) {
             view.appendChild(el('p', { role: 'alert' }, ['Question changed in another tab. Saved: ', match.annotations.bookmarks?.question || '(empty)']));
             view.appendChild(button('Use saved question', { onClick() { delete page.draft; page.notice = ''; page.failed = null; host.refresh(); } }));
           }
@@ -10763,15 +10789,14 @@
         });
         panel.appendChild(status);
         const failed = page.failed;
-        if (failed && same(failed.context, context(match)) && (!page.draft || failed.value?.question === page.draft.text)) {
+        if (failed && same(failed.context, context(match)) && (failed.remove || failed.value?.question === undefined)) {
           const patch = failed.kind === 'doubles' && failed.value.patch;
           if (patch) {
             const point = patch.suggestedTarget;
             panel.appendChild(el('p', {}, point ? `Unsaved target for ${point.player}: ${Math.round(point.x * 100)}% from left, ${Math.round(point.y * 100)}% from net` :
               'formation' in patch ? `Unsaved formation: ${patch.formation || 'Not marked'}` : 'Target removal not saved.'));
           }
-          panel.appendChild(button('Retry note', { onClick() {
-            if (failed.value?.question !== undefined && !failed.remove && page.draft?.text !== failed.value.question) return false;
+          panel.appendChild(button(page.draft ? 'Retry other edit' : 'Retry note', { onClick() {
             return save(failed.kind, failed.value, failed.id, failed.key, failed.remove);
           } }));
         }
@@ -11165,6 +11190,7 @@
       var version = latest.matchVersions?.[key] || "";
       var pending = pendingWrites.get(key);
       if (pending) {
+        if (pending.edit && window.BVMatchTools.matchesEditBase(latest, pending.edit)) return;
         if (pending.version !== version || pending.checks !== JSON.stringify(latest.openingsByVideo?.[key] || {})) pending.external = latest;
         else { pending.external = null; pending.acknowledged = true; }
         return;
@@ -11266,7 +11292,7 @@
       }
       // Notifications may arrive before the reply. Only the worker's acknowledgement
       // advances the base of the next edit; failed writes can retry the same version.
-      var job = { dirty: Boolean(message.version), version: message.version || state.matchVersions?.[key] || "", checks: checks, callbacks: [] };
+      var job = { edit: message.version && message, dirty: Boolean(message.version), version: message.version || state.matchVersions?.[key] || "", checks: checks, callbacks: [] };
       pendingWrites.set(key, job);
       if (key === activeVideoKey) syncHitStatus();
       function finish(ok, checked) {
@@ -11275,8 +11301,7 @@
         if (!ok && workerBacked && !job.acknowledged && !checked && !job.external && !extensionContextInvalidated) {
           try {
             chrome.storage.local.get(["bvState"], function (result) {
-              if (result?.bvState && (message.gaps?.length || message.replacement)) job.external = result.bvState;
-              if (result?.bvState && (result.bvState.matchVersions?.[key] || "") !== message.previous) receiveMatch(key, result.bvState);
+              if (result?.bvState) receiveMatch(key, result.bvState);
               finish(false, true);
             });
             return;
@@ -13574,8 +13599,7 @@
     function addReviewInterval(start, end) {
       // Undo frees the next sequential addition ID. Never reuse a retired note's
       // identity, even when the new addition has exactly the same bounds.
-      var notes = state.reviewNotesByVideo?.[activeVideoKey];
-      return rallyApi.addInterval(rallyDocument, start, end, notes ? { id: crypto.randomUUID() } : {});
+      return rallyApi.addInterval(rallyDocument, start, end, { id: crypto.randomUUID() });
     }
     function addMissingRally() {
       if (blockedReview() || rallyBase || rallyGesture || protectDraft()) return;
