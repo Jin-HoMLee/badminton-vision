@@ -69,7 +69,7 @@
         }
       }
     });
-    return ui.el('span', { className: 'bv-bookmark-toggle' }, [button, feedback]);
+    return ui.el('span', { className: 'bv-bookmark-toggle', 'data-review-row': 'bookmark:' + intervalId }, [button, feedback]);
   }
 
   function reconnect(snapshot, rows, row, replace) {
@@ -116,8 +116,9 @@
       const { ref, rally, status } = row;
       const stamp = time(ref.startMs);
       const label = rally ? name(rally) : `Bookmark at ${stamp}`;
-      const result = rally?.scoreValid && rally.result ? rally.result : 'Result unknown';
-      return el('li', {}, [
+      const winner = { A: 'Side A won', B: 'Side B won', let: 'Let' };
+      const result = rally?.scoreValid && rally.result ? winner[rally.result] || rally.result : 'Result unknown';
+      return el('li', { 'data-review-row': 'bookmark:' + ref.intervalId }, [
         el('div', { className: 'bv-mark-line' }, [
           rally && el('strong', {}, label), icon('clock', 14), el('span', {}, stamp),
           rally ? result : status === 'missing' ? 'Rally missing' : 'Rally changed',
@@ -133,16 +134,24 @@
         ])
       ]);
     }
-    const count = el('span', {}, `${question.length}/${questionLimit}`);
-    const field = el('textarea', { rows: 2, maxlength: questionLimit, spellcheck: 'false' });
-    field.value = question;
-    field.addEventListener('input', () => { count.textContent = `${field.value.length}/${questionLimit}`; });
-    field.addEventListener('change', () => {
-      if (field.value !== question && field.value.length <= questionLimit) edit(snapshot, actions, { question: field.value });
-    });
+    function practiceQuestion() {
+      if (actions.question) return button('Practice question in Match summary', { icon: 'pencil', onClick: actions.question });
+      const count = el('span', {}, `${question.length}/${questionLimit}`);
+      const field = el('textarea', { rows: 2, maxlength: questionLimit, spellcheck: 'false' });
+      field.value = question;
+      field.addEventListener('input', () => {
+        count.textContent = `${field.value.length}/${questionLimit}`;
+        actions.draft?.(field.value, question);
+      });
+      field.addEventListener('change', () => {
+        if (field.value !== question && field.value.length <= questionLimit) edit(snapshot, actions, { question: field.value });
+      });
+      actions.restore?.(field, count, question);
+      return el('label', {}, [el('span', { className: 'bv-mark-line' }, ['Practice question (optional)', count]), field]);
+    }
     return el('section', { className: 'bv-bookmarks', 'aria-label': 'Bookmarks' }, [
       el('div', { className: 'bv-mark-line' }, [icon('list'), el('strong', {}, 'Bookmarks'), `${rows.length} of ${limit}`, el('span', {}, 'Private')]),
-      el('label', {}, [el('span', { className: 'bv-mark-line' }, ['Practice question (optional)', count]), field]),
+      practiceQuestion(),
       rows.length ? el('ol', {}, rows.map(entry)) : 'Bookmark a rally in the match to review it here.',
       comparison(snapshot, actions, rows),
       el('div', { className: 'bv-mark-line' }, [

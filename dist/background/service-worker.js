@@ -388,7 +388,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const origin = sender?.tab?.url;
     const summary = chrome.runtime.getURL('summary.html');
     const url = origin ? `${summary}?from=${encodeURIComponent(origin)}&tab=${sender.tab.id}&rally=${encodeURIComponent(message.rally || '')}` : summary;
-    void chrome.tabs.create({ url });
+    void chrome.tabs.create({ url: message.bookmarks ? url + '#bookmarks' : url });
     return false;
   }
   if (message?.type === 'GET_RUNTIME_STATUS') {
@@ -454,6 +454,18 @@ async function writeMatch(message) {
     [latest.reviewEpochs?.[key] || '', latest.rallyReviewsByVideo?.[key] || null])) return false;
   if (edit && (message.previous !== (versions[key] || '') ||
       JSON.stringify(message.checks) !== JSON.stringify(checks))) return false;
+  if (edit && message.gaps?.length) {
+    const match = BVMatchTools.snapshot(latest, key, 'specified');
+    const available = match && BVRallyCheck.inspect(match);
+    if (!message.gaps.every(({ gap }) => available?.some(item => item.gap && BVMatchTools.same(item.gap, gap)))) return false;
+  }
+  if (edit && message.replacement) {
+    const saved = latest.reviewNotesByVideo?.[key];
+    if ((saved?.revision || 0) !== message.replacement.base || (saved && saved.schema !== 1)) return false;
+    next.reviewNotesByVideo = { ...next.reviewNotesByVideo };
+    if (message.replacement.notes) next.reviewNotesByVideo[key] = message.replacement.notes;
+    else delete next.reviewNotesByVideo[key];
+  }
   for (const field of matchFields) {
     next[field] = { ...latest[field], ...migrated[field] };
     if (field === 'manualLabelsByVideo' && latest.manualLabelsByVideo) {
@@ -472,7 +484,9 @@ async function writeMatch(message) {
     next.manualLabels = BVState.labelsForVideo(next, next.videoKey);
     next.lastEdit = next.labelUndoByVideo[next.videoKey] || null;
   }
-  if (edit && Object.keys(next.openingsByVideo[key] || {}).length) {
+  if (edit && (message.replacement || (latest.reviewEpochs?.[key] || '') !== (next.reviewEpochs[key] || ''))) {
+    next.openingsByVideo[key] = {};
+  } else if (edit && Object.keys(next.openingsByVideo[key] || {}).length) {
     const openings = currentOpenings(next, key, 'specified');
     for (const [id, signature] of Object.entries(next.openingsByVideo[key])) {
       if (signature !== checks[id] || signature !== openings?.get(id)) delete next.openingsByVideo[key][id];

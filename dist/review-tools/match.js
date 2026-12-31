@@ -82,7 +82,10 @@
       const { items = list.items, question = list.question } = value;
       if (!Array.isArray(items) || items.length > 3 || new Set(items.map(i => i.intervalId)).size !== items.length ||
           typeof question !== 'string' || question.length > 120) return null;
-      if (!items.every(item => list.items.some(old => same(old, item)) || match.rallies.some(r => same(ref(match, r), item)))) return null;
+      if (command.remove && !same(items, notes.previousBookmarks)) return null;
+      if (!command.remove && !items.every(item => list.items.some(old => same(old, item)) || match.rallies.some(r => same(ref(match, r), item)))) return null;
+      if (command.remove) delete notes.previousBookmarks;
+      else notes.previousBookmarks = list.items;
       notes.bookmarks = { videoKey: match.videoKey, items, question };
     } else if (kind === 'breaks') {
       if (!root.BVRallyCheck.inspect({ ...match, breaks: [] })?.some(check => check.gap && same(check.gap, value))) return null;

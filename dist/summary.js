@@ -278,7 +278,13 @@
     var map = (storedState.openingsByVideo || {})[openingKey];
     var version = (storedState.matchVersions || {})[openingKey] || "";
     var entries = groups.map(function (group) { return window.BVAnalysis.opening(group, openingKey, map, openingHits); });
-    var current = entries.find(function (entry) { return entry.group.id === selectedOpening; }) || entries[0];
+    var current = selectedOpening ? entries.find(function (entry) { return entry.group.id === selectedOpening; }) : entries[0];
+    if (!current) {
+      var missing = ui.el("p", { role: "status", tabindex: "-1" }, ["This rally is not available for an opening check. Review its timing first.",
+        entries.length ? ui.button("Choose another rally", { onClick: function () { selectedOpening = null; refresh(); } }) : null]);
+      patternControls.set("opening-selector", missing);
+      return missing;
+    }
     var id = selectedOpening = current.group.id;
     var i = entries.indexOf(current);
     var next = entries.slice(i + 1).concat(entries.slice(0, i)).find(function (entry) { return entry.signature && !entry.confirmed; });
@@ -312,16 +318,17 @@
       ui.button("Edit labels", { icon: "pencil", size: "sm", onClick: edit })
     ]);
   }
-  var gameScope = null;
+  var gameScope;
   function selectGame(row) {
-    gameScope = row ? row.game : null;
+    gameScope = row ? row.game : undefined;
+    selectedOpening = null;
     selectedReturn = selectedSide = checkNotice = "";
     patternPage = 0;
     reviewSnapshot = null;
     render();
   }
   function gameReview(model, scores) {
-    function included(row) { return scores.get(row.rally_id)?.game === gameScope; }
+    function included(row) { return (scores.get(row.rally_id)?.game ?? null) === gameScope; }
     var kept = model.checkable.filter(included);
     var durations = kept.map(function (row) { return Math.round(row.end_sec * 1000) - Math.round(row.start_sec * 1000); });
     var total = durations.reduce(function (a, b) { return a + b; }, 0);
@@ -336,14 +343,14 @@
     var details = [];
     var scores = new Map((model.scores || []).map(function (row) { return [row.id, row]; }));
     var scored = model.scores?.some(function (row) { return row.game || row.result || row.stale; });
-    if (!model.scores?.some(function (row) { return row.game && row.game === gameScope; })) gameScope = null;
+    if (gameScope && !model.scores?.some(function (row) { return row.game === gameScope; })) gameScope = undefined;
     if (model.scores?.some(function (row) { return row.game; })) {
       var board = ui.scoreBoard(model.scores, null, selectGame, gameScope);
-      var all = ui.button("Match", { icon: "list", pressed: !gameScope, onClick: function () { selectGame(null); } });
+      var all = ui.button("Match", { icon: "list", pressed: gameScope === undefined, onClick: function () { selectGame(null); } });
       patternControls.set("game-all", all);
       Array.from(board.children).slice(1).forEach(function (control) { patternControls.set("game-" + control.getAttribute("data-score-game"), control); });
       details.push(ui.el("div", { className: "bv-score-line" }, [board, all]));
-      if (gameScope) model = gameReview(model, scores);
+      if (gameScope !== undefined) model = gameReview(model, scores);
     }
     if (model.reason) details.push(ui.el("p", { role: "status" }, [
       model.pending ? model.pending + " pending · " : "", model.reason
@@ -360,6 +367,7 @@
       breakdown = window.BVAnalysis.groupLabels(model.checkable, records);
       details.push(openingCheck(breakdown.groups, model.intervalIds));
     }
+    if (selectedOpening && model.checkable && !model.checkable.length) details.push(openingCheck([], model.intervalIds));
     if (model.checkable) details.push(reviewTools.mount(storedState, openingKey, selectedOpening, gameScope));
     if (model.rows.length) {
       var actions = { approve: "Approved", correction: "Corrected", addition: "Added" };
@@ -388,7 +396,7 @@
         ui.el("thead", {}, [ui.el("tr", {}, labels.map(function (label) { return ui.el("th", { scope: "col" }, [label]); }))]),
         ui.el("tbody", {}, body)
       ]));
-      if (!gameScope && breakdown.apart.length) {
+      if (gameScope === undefined && breakdown.apart.length) {
         var apart = labelDisclosure(breakdown.apart, null);
         details.push(apart.button, apart.panel);
       }
@@ -406,8 +414,9 @@
       return openEditor(rally.id, { target: window.BVMatchTools.ref(match, rally), version: match.version, seek: seek }, failed);
     },
     refresh: function () { reviewSnapshot = null; readStorage(); },
+    scope: function (game) { selectGame({ game: game }); },
     select: function (id) {
-      selectedOpening = id; reviewSnapshot = null; render();
+      checkNotice = ""; selectedOpening = id; reviewSnapshot = null; render();
       patternControls.get("opening-selector")?.focus();
     }
   });
