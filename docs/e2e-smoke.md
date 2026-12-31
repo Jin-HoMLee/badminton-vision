@@ -303,3 +303,31 @@ edits. They must stay unchanged. `paused` may change only when the acceptance
 operator used YouTube's native play/pause control. Record theater/fullscreen and
 SPA/replacement results along with the dedicated profile path, debugging port,
 declared URL, and exported JSON hash.
+
+## 6. Offline Match timeline clock spacing
+
+To reproduce the overlapping clocks in a 360px window, open **Match editor →
+Rally timeline** in an isolated browser with a paused offline video. Use a
+0–1,010 second review with a rally at 462–466 seconds. The Node DOM fixture
+does not lay out text. Run this read-only check at fit width, after zooming in,
+and after widening the panel:
+
+```js
+() => {
+  const root = document.querySelector('[data-badminton-vision]').shadowRoot;
+  const ruler = root.querySelector('.bv-match-timeline .bv-rally-ruler');
+  const labels = [...ruler.children].filter(label => label.getClientRects().length);
+  const boxes = labels.map(label => label.getBoundingClientRect());
+  if (labels.length < 2 || boxes.some((box, i) => i && box.left <= boxes[i - 1].right)) {
+    throw new Error('Missing or touching timeline clocks');
+  }
+  return labels.map(label => label.textContent);
+}
+```
+
+At 360px and 1×, expect `0:00.000`, `8:25.000` and `16:50.000`. Zooming in
+must reveal more of the original clocks across the track. At 4× all nine should
+fit, starting at `0:00.000` in 126.25-second steps. Return to 1× and resize the
+panel to check that the labels adapt without a reload. Zoom, pan and resize must
+not seek. At 1×, a click halfway along the track should seek to 505 seconds;
+clicking the rally must still seek to 462 seconds.
