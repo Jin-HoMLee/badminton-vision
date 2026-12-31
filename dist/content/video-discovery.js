@@ -87,7 +87,7 @@
   }
 
   function isYouTubeWatchUrl(url) {
-    return /^https?:\/\/(?:www\.|m\.)?youtube\.com\/watch(?:[?#]|$)/i.test(String(url || ''));
+    return /^https?:\/\/(?:www\.|m\.)?youtube\.com\/(?:watch|live\/[a-z0-9_-]+\/?)(?:[?#]|$)/i.test(String(url || ''));
   }
 
   function findVideo(documentRef = globalThis.document) {

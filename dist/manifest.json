@@ -27,7 +27,8 @@
   },
   "content_scripts": [
     {
-      "matches": ["*://www.youtube.com/watch*", "*://youtube.com/watch*", "*://m.youtube.com/watch*"],
+      "matches": ["*://www.youtube.com/watch*", "*://youtube.com/watch*", "*://m.youtube.com/watch*",
+                  "*://www.youtube.com/live/*", "*://youtube.com/live/*", "*://m.youtube.com/live/*"],
       "js": ["content.bundle.js"],
       "run_at": "document_start",
       "all_frames": false

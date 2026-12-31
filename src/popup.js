@@ -239,7 +239,6 @@
     if (backend === "wasm") return "WASM (software)";
     return backend || "local";
   }
-  function isWatchPage(url) { return /^https?:\/\/(?:www\.|m\.)?youtube\.com\/watch(?:[?#]|$)/i.test(url || ""); }
   function replayPendingDispatches() {
     var queued = pendingDispatches;
     pendingDispatches = [];
@@ -491,7 +490,7 @@
         : fixtureReady
           ? ui.callout("guide", "Local fixture demo", "Any fixture result is an integration probe, not production CV. Nothing is uploaded; labels and corrections stay local.", { tooltip: true })
           : ui.callout("guide", "Local runtime pending", "The local pose model is starting. Until evidence arrives, player, shuttle, shot, rally-end, and winner fields remain unknown.", { tooltip: true });
-    var intro = ui.el("div", { className: "bv-popup-intro" }, [ui.statusChip(statusState, statusLabel, statusDetail), ui.el("div", { className: "bv-detected" }, [ui.el("span", { className: "bv-detected-icon" }, [ui.icon(detected ? "check" : "info", 15)]), ui.el("span", { className: "bv-detected-copy" }, detectedChildren)]), actionError ? ui.callout("warn", "Could not reach the YouTube tab", actionError + " Reload the tab and try again.", { tooltip: true }) : null, !detected ? ui.callout("info", "Overlay unavailable here", "Open a youtube.com/watch page to use live overlay, court setup, or manual labeling. The summary remains available locally.", { tooltip: true }) : backendNotice, !state.enabled && detected ? ui.callout("guide", "Inference starts independently", "Turn on the overlay to run body pose, shuttle, and racket evidence. Court setup is optional and only enables court-map projection.", { tooltip: true }) : state.enabled && courtConfiguration === "recalibrating" ? ui.callout("info", "Court map recalibration in progress", "Raw video detections stay live. Finish the four-corner setup to replace the previous court-relative mapping.", { tooltip: true }) : state.enabled && courtConfiguration !== "calibrated" ? ui.callout("info", "Court map not set up", "Raw video detections stay live without calibration. Set up the court only when you want projected court-relative coordinates.", { tooltip: true }) : null, state.cameraCut ? ui.callout("warn", "Camera cut", "The court projection is stale. Re-seed the court; raw inference continues while the video keeps playing.", { tooltip: true }) : null]);
+    var intro = ui.el("div", { className: "bv-popup-intro" }, [ui.statusChip(statusState, statusLabel, statusDetail), ui.el("div", { className: "bv-detected" }, [ui.el("span", { className: "bv-detected-icon" }, [ui.icon(detected ? "check" : "info", 15)]), ui.el("span", { className: "bv-detected-copy" }, detectedChildren)]), actionError ? ui.callout("warn", "Could not reach the YouTube tab", actionError + " Reload the tab and try again.", { tooltip: true }) : null, !detected ? ui.callout("info", "Overlay unavailable here", "Open a YouTube video or replay to use live overlay, court setup, or manual labeling. The summary remains available locally.", { tooltip: true }) : backendNotice, !state.enabled && detected ? ui.callout("guide", "Inference starts independently", "Turn on the overlay to run body pose, shuttle, and racket evidence. Court setup is optional and only enables court-map projection.", { tooltip: true }) : state.enabled && courtConfiguration === "recalibrating" ? ui.callout("info", "Court map recalibration in progress", "Raw video detections stay live. Finish the four-corner setup to replace the previous court-relative mapping.", { tooltip: true }) : state.enabled && courtConfiguration !== "calibrated" ? ui.callout("info", "Court map not set up", "Raw video detections stay live without calibration. Set up the court only when you want projected court-relative coordinates.", { tooltip: true }) : null, state.cameraCut ? ui.callout("warn", "Camera cut", "The court projection is stale. Re-seed the court; raw inference continues while the video keeps playing.", { tooltip: true }) : null]);
 
     var barNodes = visibilityTrackers.map(function (t) { return ui.el("i", { className: t.on ? (t.health === "degraded" ? "warn" : "") : "off" }); }).concat([ui.el("i", { className: projectionVisible ? "" : "off" })]);
     var trackerHeader = ui.el("span", { style: { display: "inline-flex", alignItems: "center", gap: "var(--sp-4)" } }, ["Evidence visibility", ui.el("span", { className: "bv-tracker-bars" }, barNodes)]);
@@ -677,7 +676,7 @@
       var tabUrl = tabs && tabs[0] && tabs[0].url;
       activeTabUrl = tabUrl || null;
       tabTitle = tabs && tabs[0] && tabs[0].title ? tabs[0].title : null;
-      detected = isWatchPage(tabUrl);
+      detected = window.BSOVideoDiscovery.isYouTubeWatchUrl(tabUrl);
       badmintonDetection = null;
       var activeVideoKey = window.BVState.videoKeyForUrl(tabUrl);
       // Expose the detected page before storage hydration completes. Any
@@ -689,7 +688,7 @@
           var currentTab = currentTabs && currentTabs[0];
           activeTabUrl = currentTab && currentTab.url ? currentTab.url : null;
           tabTitle = currentTab && currentTab.title ? currentTab.title : null;
-          detected = isWatchPage(activeTabUrl);
+          detected = window.BSOVideoDiscovery.isYouTubeWatchUrl(activeTabUrl);
           activeVideoKey = window.BVState.videoKeyForUrl(activeTabUrl);
           if (result && result.bvState) {
             state = detected

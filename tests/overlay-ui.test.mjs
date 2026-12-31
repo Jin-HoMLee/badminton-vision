@@ -221,7 +221,7 @@ async function createPopupSession({ runtimeStatus = null, poseModelSwitchReason 
   context.window = context;
   context.addEventListener = () => {};
   context.removeEventListener = () => {};
-  for (const file of ["src/fixtures.js", "src/review.js", "src/state.js", "src/ui.js", "src/popup.js"]) {
+  for (const file of ["src/fixtures.js", "src/review.js", "src/state.js", "src/ui.js", "src/extension/content/video-discovery.js", "src/popup.js"]) {
     vm.runInContext(await read(file), context, { filename: file });
   }
   return { app, sent, runtimeMessages };
