@@ -3414,7 +3414,7 @@
       }
       return inScope;
     }
-    function groupLabels(rows, records) {
+    function groupLabels(rows, records, rallyName) {
       var groups = rows.map(function (row) {
         return { id: row.rally_id, start: Math.round(row.start_sec * 1000), end: Math.round(row.end_sec * 1000), items: [] };
       });
@@ -3433,7 +3433,7 @@
         else if (record.startSec == null) reason = "Missing start time";
         else if (record.invalidEnd || (end != null && end < ms)) reason = "Invalid end time";
         else if (!group || ms < group.start) reason = "Outside the reviewed rallies";
-        else if (end != null && end > group.end) reason = "Ends after " + group.id;
+        else if (end != null && end > group.end) reason = "Ends after " + (rallyName ? rallyName(group.id) : group.id);
         (reason ? apart : group.items).push({ record: record, reason: reason });
       });
       // Derived spans are presentation only. Signatures and exports use the raw record.
@@ -10624,7 +10624,7 @@
         }
         function save(kind, value, id, key, undo = false) {
           if (page !== local || !host.ready(match) || page.busy) return notice('Finish the current save first.');
-          if (kind === 'bookmarks' && value.question !== undefined && questionConflict()) return notice('Question changed in another tab. Keep the saved version or copy your draft first.');
+          if (kind === 'bookmarks' && value.question !== undefined && questionConflict()) return false;
           const command = { context: context(match), kind, value, id, key, remove: undo };
           const next = root.BVMatchTools.update(match, command);
           if (!next) return notice('Check the latest rally before saving.');
@@ -10632,10 +10632,15 @@
           const previous = kind === 'bookmarks' ? old.bookmarks || { items: [], question: '' } :
             kind === 'errors' ? old.errors?.[id] || null : value;
           panel.inert = page.busy = true;
-          notice('Saving…');
+          const questionOnly = kind === 'bookmarks' && !undo && value.question !== undefined;
+          if (questionOnly) status.textContent = 'Saving…';
+          else notice('Saving…');
           function finish(ok) {
             page.busy = false;
-            if (!ok) {
+            if (!ok && questionOnly) {
+              // The draft owns its retry. A separate failed edit still owns the general warning.
+              status.textContent = page.notice || '';
+            } else if (!ok) {
               page.failed = command;
               notice('Not saved. Check the latest rally and try again.');
             } else {
@@ -10689,15 +10694,20 @@
           return host.open(rally, match, seek, notice);
         }
         const actions = { openEditor: r => open(r), goToServe: r => open(r, true) };
+        const questionFeedback = el('div');
+        function clearQuestion() {
+          delete page.draft;
+          questionFeedback.replaceChildren();
+        }
         const marks = {
           question: host.question,
           draft(text, saved) {
-            if (text === saved) delete page.draft;
+            if (text === saved) clearQuestion();
             else page.draft = { text, base: page.draft?.base ?? saved };
           },
           restore(field, count, saved) {
             if (!page.draft) return;
-            if (page.draft.text === saved) { delete page.draft; return; }
+            if (page.draft.text === saved) { clearQuestion(); return; }
             field.value = page.draft.text;
             count.textContent = `${field.value.length}/120`;
           },
@@ -10755,14 +10765,15 @@
           if (current) show(current.id);
           const view = root.BVBookmarks.render({ ...match, canUndoBookmarks: canUndo('bookmarks') }, marks);
           view.id = 'bookmarks';
+          if (page.draft) view.appendChild(questionFeedback);
           if (page.draft && !questionConflict()) {
-            view.appendChild(el('p', { role: 'status' }, 'Practice question not saved.'));
-            view.appendChild(button('Retry note', { onClick() {
+            questionFeedback.appendChild(el('p', { role: 'status' }, 'Practice question not saved.'));
+            questionFeedback.appendChild(button('Retry note', { onClick() {
               return page.draft && save('bookmarks', { question: page.draft.text });
             } }));
           } else if (page.draft) {
-            view.appendChild(el('p', { role: 'alert' }, ['Question changed in another tab. Saved: ', match.annotations.bookmarks?.question || '(empty)']));
-            view.appendChild(button('Use saved question', { onClick() { delete page.draft; page.notice = ''; page.failed = null; host.refresh(); } }));
+            questionFeedback.appendChild(el('p', { role: 'alert' }, ['Question changed in another tab. Saved: ', match.annotations.bookmarks?.question || '(empty)']));
+            questionFeedback.appendChild(button('Use saved question', { onClick() { clearQuestion(); host.refresh(); } }));
           }
           return el('div', {}, [match.rallies.length ? pick('Rally to bookmark', current?.id || '', show) : null, toggle, view]);
         });
@@ -13680,7 +13691,7 @@
         }
         rememberRallyVerifier(fields.verifier);
         evidenceDrafts.delete(id);
-        if (setRallyDocument(next, { review: id, notice: "Saved " + action + " evidence for " + id + "." })) render();
+        if (setRallyDocument(next, { review: id, notice: "Saved " + action + " evidence for " + rallyName(id, true) + "." })) render();
         else showRallyValidationError(rallyNotice && rallyNotice.message, { container: container });
       } catch (error) {
         showRallyValidationError(error, { container: container });
@@ -13688,7 +13699,7 @@
     }
     function restoreRallyInterval(id) {
       if (evidenceDrafts.has(id)) { showRallyValidationError("Save or discard this evidence first."); return; }
-      if (setRallyDocument(rallyApi.restoreInterval(rallyDocument, id), { notice: "Restored " + id + " for review." })) render();
+      if (setRallyDocument(rallyApi.restoreInterval(rallyDocument, id), { notice: "Restored " + rallyName(id, true) + " for review." })) render();
     }
     function addRallyControl(kind) {
       if (setRallyDocument(rallyApi.addControl(rallyDocument, kind), { notice: "Added a validation case." })) render();
@@ -13804,6 +13815,14 @@
       if (typeof rallyApi.displayBounds === "function") return rallyApi.displayBounds(interval);
       return rallyApi.effectiveBounds(interval) || interval.corrected || interval.original || null;
     }
+    function rallyName(item, withTime) {
+      var interval = typeof item === "string" ? rallyIntervalById(item) : item;
+      if (!interval) return "rally";
+      if (interval.original) return interval.id;
+      var bounds = rallyDisplayBounds(interval);
+      return "Rally " + (rallyDocument.intervals.indexOf(interval) + 1) +
+        (withTime && bounds ? " · " + rallyApi.formatSeconds(bounds.startSec) : "");
+    }
     function updateRallyTimelineGeometry() {
       if (!root || !rallyDocument) return;
       var bars = root.querySelectorAll("[data-bso-rally-interval]");
@@ -13815,7 +13834,7 @@
         var duration = windowBounds.endSec - windowBounds.startSec;
         bar.style.left = ((bounds.startSec - windowBounds.startSec) / duration * 100) + "%";
         bar.style.width = (Math.max(.001, bounds.endSec - bounds.startSec) / duration * 100) + "%";
-        bar.setAttribute("aria-label", interval.id + (interval.action === "removal" ? " removed" : "") + " from " + rallyApi.formatSeconds(bounds.startSec) + " to " + rallyApi.formatSeconds(bounds.endSec));
+        bar.setAttribute("aria-label", rallyName(interval) + (interval.action === "removal" ? " removed" : "") + " from " + rallyApi.formatSeconds(bounds.startSec) + " to " + rallyApi.formatSeconds(bounds.endSec));
       });
       var selected = rallyIntervalById(rallySelectedId);
       var selectedBounds = selected && (rallyApi.effectiveBounds(selected) || selected.corrected || selected.original);
@@ -13937,7 +13956,7 @@
         render();
         return;
       }
-      if (!cancelled) changeBounds(rallyDocument, { previousDocument: gesture.base, notice: "Updated " + gesture.id + " from the interval edge." });
+      if (!cancelled) changeBounds(rallyDocument, { previousDocument: gesture.base, notice: "Updated " + rallyName(gesture.id, true) + " from the interval edge." });
       render();
     }
     function nudgeRallyEdge(event, id, edge) {
@@ -14053,7 +14072,7 @@
       if (interval.action === "removal") {
         var removalEditor = ui.el("section", { className: "bv-rally-editor" + (rallyFocusedUnresolvedId === interval.id ? " bv-rally-unresolved-focus" : ""), "data-bso-rally-editor": interval.id }, [
           ui.el("div", { className: "bv-rally-editor-heading" }, [
-            ui.el("strong", {}, [interval.id]),
+            ui.el("strong", {}, [rallyName(interval, true)]),
             ui.badge("removal", rallyActionBadgeTone("removal"), false)
           ]),
           ui.el("p", { className: "bv-helper bv-rally-comparison" }, ["Removed false positive · ", rallyApi.formatSeconds(bounds.startSec), " → ", rallyApi.formatSeconds(bounds.endSec), ". Boundaries stay locked; record why this was a false positive, then restore only if it should become active again."]),
@@ -14067,7 +14086,7 @@
       }
       var editor = ui.el("section", { className: "bv-rally-editor" + (rallyFocusedUnresolvedId === interval.id ? " bv-rally-unresolved-focus" : ""), "data-bso-rally-editor": interval.id }, [
         ui.el("div", { className: "bv-rally-editor-heading" }, [
-          ui.el("strong", {}, [interval.id]),
+          ui.el("strong", {}, [rallyName(interval, true)]),
           ui.badge(interval.action, rallyActionBadgeTone(interval.action), false)
         ]),
         (interval.original && (bounds.startSec !== interval.original.startSec || bounds.endSec !== interval.original.endSec)
@@ -14236,7 +14255,7 @@
         });
         var bounds = rallyDisplayBounds(interval);
         if (!bounds) {
-          row.appendChild(ui.el("button", { className: "bv-rally-tombstone", type: "button", onClick: function () { selectRallyInterval(interval.id); } }, [interval.id + " · removed"]));
+          row.appendChild(ui.el("button", { className: "bv-rally-tombstone", type: "button", onClick: function () { selectRallyInterval(interval.id); } }, [rallyName(interval) + " · removed"]));
         } else {
           var removed = interval.action === "removal";
           var left = (bounds.startSec - windowBounds.startSec) / duration * 100;
@@ -14247,7 +14266,7 @@
             tabindex: "0",
             "data-bso-rally-interval": interval.id,
             "data-bso-rally-action": interval.action,
-            "aria-label": interval.id + (removed ? " removed" : "") + " from " + rallyApi.formatSeconds(bounds.startSec) + " to " + rallyApi.formatSeconds(bounds.endSec),
+            "aria-label": rallyName(interval) + (removed ? " removed" : "") + " from " + rallyApi.formatSeconds(bounds.startSec) + " to " + rallyApi.formatSeconds(bounds.endSec),
             title: removed
               ? "Removed false positive kept at its original time range. Click to inspect."
               : "Click to seek to this rally start. Use edges to resize.",
@@ -14266,17 +14285,17 @@
               if (event && event.stopPropagation) event.stopPropagation();
               selectRallyInterval(interval.id, { seekToStart: !removed });
             }
-          }, [ui.el("span", { className: "bv-rally-interval-label" }, [embedded ? index + 1 : removed ? interval.id + " · removed" : interval.id])]);
+          }, [ui.el("span", { className: "bv-rally-interval-label" }, [embedded ? index + 1 : rallyName(interval) + (removed ? " · removed" : "")])]);
           if (!removed) {
             var startEdge = ui.el("button", {
-              className: "bv-rally-edge start", type: "button", role: "slider", "aria-label": "Resize start of " + interval.id,
+              className: "bv-rally-edge start", type: "button", role: "slider", "aria-label": "Resize start of " + rallyName(interval),
               "aria-valuemin": windowBounds.startSec, "aria-valuemax": bounds.endSec - rallyApi.MIN_INTERVAL_SECONDS, "aria-valuenow": bounds.startSec, "aria-valuetext": rallyApi.formatSeconds(bounds.startSec),
               onPointerdown: function (event) { if (event && event.stopPropagation) event.stopPropagation(); startRallyGesture(event, interval.id, "start", scroll); },
               onClick: function (event) { if (event && event.stopPropagation) event.stopPropagation(); },
               onKeydown: function (event) { nudgeRallyEdge(event, interval.id, "start"); }
             });
             var endEdge = ui.el("button", {
-              className: "bv-rally-edge end", type: "button", role: "slider", "aria-label": "Resize end of " + interval.id,
+              className: "bv-rally-edge end", type: "button", role: "slider", "aria-label": "Resize end of " + rallyName(interval),
               "aria-valuemin": bounds.startSec + rallyApi.MIN_INTERVAL_SECONDS, "aria-valuemax": windowBounds.endSec, "aria-valuenow": bounds.endSec, "aria-valuetext": rallyApi.formatSeconds(bounds.endSec),
               onPointerdown: function (event) { if (event && event.stopPropagation) event.stopPropagation(); startRallyGesture(event, interval.id, "end", scroll); },
               onClick: function (event) { if (event && event.stopPropagation) event.stopPropagation(); },
@@ -14337,7 +14356,7 @@
         if (interval) {
           var bounds = rallyDisplayBounds(interval);
           var range = bounds ? " · " + rallyApi.formatSeconds(bounds.startSec) + "–" + rallyApi.formatSeconds(bounds.endSec) : "";
-          return { id: id, type: "interval", text: "Rally label · " + id + range + " — " + rallyUnresolvedRequirement(requirement, "interval") };
+          return { id: id, type: "interval", text: "Rally label · " + rallyName(interval) + range + " — " + rallyUnresolvedRequirement(requirement, "interval") };
         }
         if (control) {
           var windowText = windowBounds ? " · review window " + rallyApi.formatSeconds(windowBounds.startSec) + "–" + rallyApi.formatSeconds(windowBounds.endSec) : "";
@@ -14518,7 +14537,7 @@
       ];
       gate.overlaps.forEach(function (pair) {
         completionCopy.push(ui.el("div", { className: "bv-rally-overlap", role: "group", "aria-label": "Overlapping rallies" }, pair.map(function (item) {
-          var text = item.id + " · " + rallyApi.formatSeconds(item.startSec) + "–" + rallyApi.formatSeconds(item.endSec);
+          var text = rallyName(item.id) + " · " + rallyApi.formatSeconds(item.startSec) + "–" + rallyApi.formatSeconds(item.endSec);
           var link = ui.button(text, { variant: "ghost", size: "sm", full: true, ariaLabel: "Focus " + text, onClick: function () { focusRallyUnresolved({ type: "interval", id: item.id }, embedded); } });
           link.className += " bv-rally-unresolved-link";
           return link;
@@ -15496,7 +15515,7 @@
         records = records.filter(function (record) { return record.eventId !== editingEventId; });
         records.push({ eventId: editingEventId, startSec: window.BVReview.mediaSeconds(draft.start), endSec: window.BVReview.mediaSeconds(draft.end), label: draft.shot, original: { player: draft.playerId } });
       }
-      var view = window.BVAnalysis.groupLabels(rows, records);
+      var view = window.BVAnalysis.groupLabels(rows, records, rallyName);
       var byId = new Map();
       view.groups.forEach(function (group) {
         group.items.forEach(function (item, i) { item.number = i + 1; item.rally = group.id; byId.set(item.record.eventId, item); });
@@ -15787,7 +15806,7 @@
         if (thisRally && !(item && item.rally === rallySelectedId) && !(excluded && prior.rally === rallySelectedId)) return;
         var row = Object.assign({}, label, { sequence: item && item.number || label.sequence || i + 1, selected: editingEventId === label.eventId });
         if (item && item.record.startSec != null) row.time = shotTimes(item);
-        if (excluded) row.time += " · Outside " + prior.rally;
+        if (excluded) row.time += " · Outside " + rallyName(prior.rally, true);
         else if (!item || !item.rally) row.time += " · Not grouped";
         var saved = ui.strokeFeedItem(row, function () { selectShot(label); });
         saved.timeMs = Math.round((item?.record.startSec ?? Infinity) * 1000);
