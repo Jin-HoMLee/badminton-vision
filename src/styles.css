@@ -234,8 +234,7 @@ button:focus-visible, [tabindex]:focus-visible { outline: none; box-shadow: var(
    sentence; the full body opens in a tooltip on hover or keyboard focus so
    popup boxes stop carrying long persistent text. The summary line is the
    focusable trigger (tabindex 0 + aria-describedby to the role="tooltip"
-   node) and ellipsis clamps it to one line on narrow widths, so the callout
-   never overflows its layout. */
+   node). Product surfaces wrap the sentence rather than truncating it. */
 .bv-callout[data-bso-callout-compact] .bv-callout-copy { position: relative; }
 .bv-callout[data-bso-callout-compact] .bv-callout-copy .bv-callout-body {
   display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
@@ -935,3 +934,112 @@ button:focus-visible, [tabindex]:focus-visible { outline: none; box-shadow: var(
 .bv-match-tools > div:empty { display: none; }
 .bv-label-panel .bv-match-tools { flex: none; }
 .bv-label-panel .bv-match-tools > details[open] > div { max-height: 36vh; overflow: auto; }
+
+/* Opt in per surface so compact controls do not resize the live timeline. */
+:root, :host {
+  --bv-panel: var(--surface-panel-solid);
+  --bv-video: var(--overlay-panel-surface);
+  --bv-secondary: var(--slate-200);
+  --bv-edge: #798c96;
+  --bv-selected: var(--accent);
+  --bv-focus: 0 0 0 2px var(--ink-900), 0 0 0 4px var(--accent);
+  --bv-pending: var(--signal-warn);
+  --bv-approved: var(--rally-approve-color);
+  --bv-added: var(--accent);
+  --bv-corrected: var(--rally-correction-color);
+  --bv-removed: var(--rally-remove-color);
+  --bv-playhead: var(--signal-info);
+  --bv-side-a: white;
+  --bv-side-b: black;
+  --bv-row: 30px;
+  --bv-pad: 8px;
+  --bv-gap: 6px;
+  --bv-size: .8125rem;
+  --bv-meta: .75rem;
+  --bv-control: 500 var(--bv-size)/1.25 var(--font-sans);
+  --bv-body: 400 var(--bv-size)/1.45 var(--font-sans);
+}
+.bv-product {
+  --text-faint: var(--bv-secondary);
+  --type-ui: var(--bv-control);
+  --type-ui-sm: var(--bv-control);
+  --fs-11: var(--bv-meta);
+  --fs-12: var(--bv-meta);
+  color: var(--text-body); background: var(--bv-panel); font: var(--bv-body); overflow-wrap: anywhere;
+}
+.bv-product :is(button, .bv-field, .bv-callout-body[tabindex]) {
+  min-height: var(--bv-row); height: auto; font: var(--bv-control); white-space: normal;
+  transition: background-color 130ms, border-color 130ms;
+}
+.bv-product :is(button, .bv-field) { min-width: var(--bv-row); max-width: 100%; }
+.bv-product svg { flex: none; }
+.bv-product :is(.bv-field, .bv-button.secondary, .bv-mini-switch, .bv-toggle-switch) { border: 1px solid var(--bv-edge); }
+.bv-product :is(.bv-field, .bv-button, .bv-tool, .bv-segmented button) { padding: 5px var(--bv-pad); border-radius: 5px; }
+.bv-product .bv-field { width: 100%; color: var(--text-primary); background: var(--surface-input); }
+.bv-product .bv-field:hover:not(:disabled) { border-color: var(--text-body); }
+.bv-product .bv-field[aria-invalid=true] { border-color: var(--bv-removed); }
+.bv-product .bv-button.primary:hover:not(:disabled) { background: var(--accent-hover); filter: none; }
+.bv-product .bv-button.primary:active:not(:disabled) { background: var(--accent-press); }
+.bv-product :is(button:disabled, .bv-field:disabled, .bv-toggle.disabled) { opacity: 1; color: var(--bv-secondary); cursor: not-allowed; }
+.bv-product .bv-button.primary:disabled [data-bso-icon] { color: inherit; }
+.bv-product .bv-button.primary:disabled, .bv-product button:disabled { opacity: 1; color: var(--bv-secondary); background: var(--surface-input); border: 1px dashed var(--bv-edge); }
+.bv-product :is(.bv-segmented, .bv-status-chip) { flex-wrap: wrap; height: auto; gap: var(--bv-gap); padding: 4px; }
+.bv-product .bv-status-chip { padding-inline: var(--bv-pad); background: var(--surface-raised); border-radius: 8px; }
+.bv-product .bv-status-detail { font-family: var(--font-sans); }
+.bv-product .bv-segmented.full button { flex: 1 1 max-content; color: var(--text-body); }
+.bv-product :is(.bv-segmented.full button[aria-checked=true], button[aria-pressed=true]) {
+  background: var(--lime-tint); color: var(--bv-selected); border: 1px solid currentColor;
+}
+.bv-product :is(.bv-segmented button[aria-checked=true], .bv-button[aria-pressed=true])::before { content: "✓"; margin-inline-end: 4px; }
+.bv-product .bv-tool { position: relative; width: auto; padding: 4px; }
+.bv-product .bv-tool-name { display: none; }
+.bv-product .bv-tool:is(:hover, :focus-visible):not([data-dismissed=true]) .bv-tool-name {
+  display: block; position: absolute; z-index: 45; top: 100%; right: 0; width: max-content; max-width: 55vw;
+  background: var(--surface-input); color: var(--text-primary); padding: 4px 8px; border-radius: 5px;
+}
+.bv-product :is(.bv-mini-switch, .bv-toggle-switch) { width: 38px; flex: none; padding: 0; }
+.bv-product :is(.bv-mini-switch, .bv-toggle-switch) i {
+  left: 4px; top: 50%; transform: translateY(-50%); width: 14px; height: 14px; transition: none;
+}
+.bv-product :is(.bv-mini-switch, .bv-toggle-switch)[aria-checked=true] i { left: auto; right: 4px; }
+.bv-product button[role=switch]:disabled i { background: var(--bv-secondary); }
+.bv-product .bv-badge { height: auto; font: var(--bv-control); letter-spacing: normal; text-transform: none; white-space: normal; }
+.bv-product .bv-callout { gap: var(--bv-gap); padding: var(--bv-pad); }
+.bv-product .bv-callout-copy .bv-callout-body { min-height: 0; color: var(--text-body); font: var(--bv-body); }
+.bv-product .bv-callout[data-bso-callout-compact] .bv-callout-copy .bv-callout-body { white-space: normal; }
+.bv-product .bv-callout-copy[data-dismissed=true] > .bv-callout-tooltip { display: none !important; }
+.bv-product .bv-callout-tooltip { bottom: auto; top: 100%; }
+.bv-product .bv-button.primary:focus-visible, .bv-product :focus-visible { position: relative; z-index: 2; outline: none; box-shadow: var(--bv-focus); }
+.bv-product .bv-field:focus-visible { outline: none; box-shadow: var(--bv-focus); }
+.bv-popup-body, .bv-popup { max-width: 100%; }
+.bv-popup :is(.bv-section, .bv-popup-header, .bv-popup-intro, .bv-footer-actions) { padding: var(--bv-pad); gap: var(--bv-gap); }
+.bv-popup :is(.bv-section-title, .bv-footer-row, .bv-popup-header, .bv-tracker-summary, .bv-popup-head-actions) { flex-wrap: wrap; gap: var(--bv-gap); }
+.bv-popup .bv-logo-name { white-space: normal; font-size: 1rem; line-height: 1.25; }
+.bv-popup .bv-section-title { margin-bottom: var(--bv-gap); font: 600 var(--bv-size)/1.25 var(--font-sans); color: var(--text-primary); text-transform: none; letter-spacing: normal; }
+.bv-popup .bv-section-title:has(+ * .bv-panel-controls-disclosure[hidden]) { margin-bottom: 0; }
+.bv-popup .bv-link-button { color: var(--text-body); }
+.bv-popup .bv-tracker-summary small { flex: 1 1 150px; }
+.bv-popup .bv-tracker-meta { min-width: 0; flex: 1 1 50%; justify-content: flex-end; }
+.bv-popup .bv-tracker-label { flex: 1 1 38%; }
+.bv-popup .bv-tracker-note { font: 400 var(--bv-meta)/1.3 var(--font-sans); text-align: end; }
+.bv-popup .bv-helper { margin: 0; font: var(--bv-body); }
+.bv-popup :is(.bv-panel-controls-disclosure, .bv-tracker-list):not([hidden]) { display: grid; gap: var(--bv-gap); }
+.bv-popup .bv-footer-row > * { flex: 1 1 max-content; }
+@media (pointer: coarse) {
+  .bv-product { --bv-row: 44px; }
+  .bv-product :is(.bv-mini-switch, .bv-toggle-switch) { width: 58px; }
+  .bv-product :is(.bv-mini-switch, .bv-toggle-switch) i { width: 22px; height: 22px; }
+  .bv-product .bv-callout[data-bso-callout-compact] .bv-callout-body { min-height: 44px; }
+  .bv-product .bv-tool .bv-tool-name, .bv-product .bv-tool:is(:hover, :focus-visible):not([data-dismissed=true]) .bv-tool-name {
+    display: inline; position: static; width: auto; background: none; padding: 0; margin-left: 4px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bv-product *, .bv-product *::before, .bv-product *::after { transition: none !important; animation: none !important; }
+  .bv-product button:active:not(:disabled) { transform: none; }
+}
+@media (forced-colors: active) {
+  .bv-product .bv-button.primary:focus-visible, .bv-product :focus-visible, .bv-product .bv-field:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+  .bv-product button[role=switch] i { background: ButtonText; }
+}
+.bv-product [hidden] { display: none; }

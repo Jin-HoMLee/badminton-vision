@@ -274,9 +274,9 @@
   }
   function settingsHeaderButton() {
     var open = Boolean(state.panels.settings);
-    var button = ui.iconButton("settings", open ? "Hide settings panel" : "Show settings panel", { size: "sm", active: open, disabled: !detected, onClick: toggleSettingsPanel });
+    var button = ui.tool("settings", !detected ? "Settings unavailable here" : open ? "Hide settings panel" : "Show settings panel", { size: "sm", active: open, disabled: !detected, onClick: toggleSettingsPanel });
+    button.setAttribute("aria-pressed", String(open));
     if (!detected) {
-      button.setAttribute("aria-label", "Settings unavailable here");
       button.setAttribute("title", "Settings open over a YouTube watch page");
     }
     button.setAttribute("data-bso-settings-toggle", "true");
@@ -455,7 +455,7 @@
     // Keep the explicit Close affordance: the popup also dismisses on an
     // outside click or Esc, but a labeled X keeps dismissal discoverable and
     // is the accessible path (UI audit 2026-09: keep, no code change).
-    var header = ui.el("header", { className: "bv-popup-header" }, [ui.el("span", { className: "bv-logo" }, [ui.el("img", { src: "design-system/assets/logo-mark.svg", alt: "" }), ui.el("strong", { className: "bv-logo-name" }, ["Badminton Vision"])]), ui.el("span", { className: "bv-popup-head-actions" }, [settingsHeaderButton(), ui.iconButton("x", "Close", { size: "sm", onClick: closePopup })])]);
+    var header = ui.el("header", { className: "bv-popup-header" }, [ui.el("span", { className: "bv-logo" }, [ui.el("img", { src: "design-system/assets/logo-mark.svg", alt: "" }), ui.el("strong", { className: "bv-logo-name" }, ["Badminton Vision"])]), ui.el("span", { className: "bv-popup-head-actions" }, [settingsHeaderButton(), ui.tool("x", "Close", { size: "sm", onClick: closePopup })])]);
     var statusState = state.enabled ? (runtimeFallback || runtimeStale ? "stale" : "live") : "ready";
     // The local runtime has no rally segmentation (it reports
     // rally-segmentation-not-available) and nothing in the live path writes
@@ -494,22 +494,24 @@
 
     var barNodes = visibilityTrackers.map(function (t) { return ui.el("i", { className: t.on ? (t.health === "degraded" ? "warn" : "") : "off" }); }).concat([ui.el("i", { className: projectionVisible ? "" : "off" })]);
     var trackerHeader = ui.el("span", { style: { display: "inline-flex", alignItems: "center", gap: "var(--sp-4)" } }, ["Evidence visibility", ui.el("span", { className: "bv-tracker-bars" }, barNodes)]);
-    var trackerAside = ui.el("button", { className: "bv-link-button", type: "button", "aria-expanded": expanded, "aria-controls": "bv-evidence-visibility-controls", "aria-label": (expanded ? "Collapse" : "Expand") + " Evidence visibility controls", "data-bso-evidence-disclosure-toggle": "true", onClick: toggleEvidenceDisclosure }, [visibleEvidenceCount + " of " + evidenceControlCount + " visible", ui.icon(expanded ? "chevron-up" : "chevron-down", 12)]);
+    var trackerAside = ui.disclosure("Evidence visibility controls", visibleEvidenceCount + " of " + evidenceControlCount + " visible", "bv-evidence-visibility-controls", expanded, toggleEvidenceDisclosure);
+    trackerAside.setAttribute("data-bso-evidence-disclosure-toggle", "true");
     var runtimeSummary = fixtureReady || runtimeStatus && runtimeStatus.resultKind === "runtime-integration-probe"
       ? "fixture result observed · not production CV"
       : productionReady ? "local pose + bounded shuttle candidate · " + (runtimeStatus.backend ? backendLabel(runtimeStatus.backend) : "backend pending") : runtimeFallback ? "local analysis unavailable · playback unaffected" : "local runtime starting · nothing uploaded";
-    var trackerSummary = ui.el("div", { className: "bv-tracker-summary" }, [ui.badge(degraded ? "some parts unsure" : "all working", degraded ? "warn" : "in"), ui.el("small", {}, [runtimeSummary])]);
+    var trackerSummary = ui.el("div", { className: "bv-tracker-summary" }, [ui.badge(degraded ? "Some parts unsure" : productionReady ? "Model ready" : "Not tracking", degraded ? "warn" : productionReady ? "in" : "neutral"), ui.el("small", {}, [runtimeSummary])]);
     var evidenceRows = expanded ? visibilityTrackers.map(trackerRow).concat([ui.el("p", { className: "bv-helper bv-evidence-disclosure-help" }, ["Choose which live signals are drawn over the video. Automatic output remains local and unknown values are never guessed."]), courtProjectionToggle()]) : [];
     var trackerBody = ui.el("div", { className: "bv-evidence-section-body" }, [trackerSummary, ui.el("div", { className: "bv-tracker-list bv-evidence-disclosure", id: "bv-evidence-visibility-controls", role: "region", "aria-label": "Evidence visibility controls", "data-bso-evidence-disclosure": "true", hidden: !expanded }, evidenceRows)]);
     var trackerSection = section(trackerHeader, trackerBody, trackerAside);
 
-    var densitySection = section(ui.el("span", { style: { display: "inline-flex", alignItems: "center", gap: "var(--sp-3)" } }, ["How much to show", ui.infoTip("How much to show", "Changes only what appears on the video. Everything is still analysed either way.")]), ui.segmented([{ value: "minimal", label: "Minimal" }, { value: "balanced", label: "Balanced" }, { value: "full", label: "Full" }], state.density, function (value) { dispatch({ type: "SET_DENSITY", value: value }, { type: "SET_DENSITY", value: value }); }, true));
+    var densitySection = section(ui.el("span", { style: { display: "inline-flex", alignItems: "center", gap: "var(--sp-3)" } }, ["How much to show", ui.infoTip("How much to show", "Changes only what appears on the video. Everything is still analysed either way.")]), ui.choiceGroup("How much to show", [{ value: "minimal", label: "Minimal" }, { value: "balanced", label: "Balanced" }, { value: "full", label: "Full" }], state.density, function (value) { dispatch({ type: "SET_DENSITY", value: value }, { type: "SET_DENSITY", value: value }); }));
 
     var panelItems = ["feed", "stats", "map", "controls", "settings"];
     var visiblePanelCount = panelItems.filter(function (key) { return state.panels[key]; }).length;
     var panelControlHeader = ui.el("span", { style: { display: "inline-flex", alignItems: "center", gap: "var(--sp-4)" } }, ["Panel Controls"]);
-    var panelControlAside = ui.el("button", { className: "bv-link-button", type: "button", "aria-expanded": panelControlsExpanded, "aria-controls": "bv-panel-controls-list", "aria-label": (panelControlsExpanded ? "Collapse" : "Expand") + " Panel Controls", "data-bso-panel-controls-toggle": "true", onClick: togglePanelControlsDisclosure }, [visiblePanelCount + " of " + panelItems.length + " visible", ui.icon(panelControlsExpanded ? "chevron-up" : "chevron-down", 12)]);
-    var panelControlRows = panelControlsExpanded ? [ui.el("p", { className: "bv-helper", style: { marginTop: "0" } }, ["The default video layer is detection-only. This popup sets which panels appear over the video, saved for this video; while watching, the Panels button over the video offers the same panels as quick shortcuts."]), panelToggle("Shots this rally", "Every stroke as it happens", "feed"), panelToggle("Rally stats", null, "stats"), panelToggle("Court map", "Where players and the shuttle are", "map"), panelToggle("Live controls", "Quick density and summary shortcuts", "controls"), panelToggle("Settings", "Version and links; display and inference settings come next", "settings")] : [];
+    var panelControlAside = ui.disclosure("Panel Controls", visiblePanelCount + " of " + panelItems.length + " visible", "bv-panel-controls-list", panelControlsExpanded, togglePanelControlsDisclosure);
+    panelControlAside.setAttribute("data-bso-panel-controls-toggle", "true");
+    var panelControlRows = panelControlsExpanded ? [ui.el("p", { className: "bv-helper", style: { marginTop: "0" } }, ["Panel choices are saved for this video. While watching, the Panels button over the video offers the same panels as quick shortcuts."]), panelToggle("Shots this rally", "Every stroke as it happens", "feed"), panelToggle("Rally stats", null, "stats"), panelToggle("Court map", "Where players and the shuttle are", "map"), panelToggle("Live controls", "Quick density and summary shortcuts", "controls"), panelToggle("Settings", "Version and links", "settings")] : [];
     var panelControlsBody = ui.el("div", { className: "bv-panel-toggles" }, [ui.el("div", { className: "bv-panel-controls-disclosure", id: "bv-panel-controls-list", role: "region", "aria-label": "Panel Controls options", "data-bso-panel-controls-disclosure": "true", hidden: !panelControlsExpanded }, panelControlRows)]);
     var panelSection = section(panelControlHeader, panelControlsBody, panelControlAside);
 
@@ -562,14 +564,14 @@
       }
       return ui.el('option', { value: opt.value, disabled: disabled, title: title }, [label]);
     });
-    var modelSelect = ui.el('select', {
+    var modelSelect = ui.field('Pose Detection Model', {
       className: 'bv-model-selector',
       value: state.selectedPoseModel || DEFAULT_POSE_MODEL,
       onChange: modelSelectHandler,
       "data-bso-model-selector": "true"
     }, modelOptions);
     modelSelect.value = state.selectedPoseModel || DEFAULT_POSE_MODEL;
-    var modelHelper = ui.el('p', { className: 'bv-helper' }, ['Select the pose detection model. Lightweight OpenPose is the bundled production default. BlazePose is work in progress: switching to it can freeze pose detection until the extension or the tab reloads, so it stays grayed out until fixed.']);
+    var modelHelper = ui.el('p', { className: 'bv-helper' }, ['OpenPose runs locally. BlazePose is disabled because it can freeze tracking.']);
     if (modelSwitchNotice && modelSwitchNotice.error) {
       modelHelper = ui.callout('warn', 'Pose model not switched', 'The selected model could not start here. The reported cause: ' + modelSwitchNotice.error + '. The previous model remains active.', { tooltip: true });
     } else if (poseModelReport && poseModelReport.ok) {
@@ -627,14 +629,14 @@
       }
       return ui.el('option', { value: opt.value, disabled: disabled, title: title }, [label]);
     });
-    var racketModelSelect = ui.el('select', {
+    var racketModelSelect = ui.field('Racket Detection Model', {
       className: 'bv-model-selector',
       value: state.selectedRacketModel || DEFAULT_RACKET_MODEL,
       onChange: racketModelSelectHandler,
       'data-bso-racket-model-selector': 'true'
     }, racketModelOptions);
     racketModelSelect.value = state.selectedRacketModel || DEFAULT_RACKET_MODEL;
-    var racketModelHelper = ui.el('p', { className: 'bv-helper' }, ['Select the racket detection model. EfficientDet-Lite0 is the bundled production default and draws real tennis-racket boxes from the vendored Apache-2.0 artifact. YOLO-World is an experimental zero-shot alternative (AGPL-3.0 Ultralytics asset, source disclosure applies): research-measured at roughly 2-6 s per frame, archive-grade and not for live play, and it is only selectable once its prepared artifact and ONNX Runtime are bundled locally.']);
+    var racketModelHelper = ui.el('p', { className: 'bv-helper' }, ['EfficientDet runs live. Experimental YOLO-World needs a local build (AGPL-3.0, source disclosure) and takes about 2–6 seconds per frame.']);
     if (racketModelSwitchNotice && racketModelSwitchNotice.error) {
       racketModelHelper = ui.callout('warn', 'Racket model not switched', 'The selected racket model could not start here. The reported cause: ' + racketModelSwitchNotice.error + '. The previous model remains active.', { tooltip: true });
     } else if (racketModelReport && racketModelReport.ok) {
@@ -659,7 +661,21 @@
     // Panel Controls precedes Evidence visibility: panels are the containers
     // a viewer picks first, evidence layers are the finer-grained content
     // drawn over the video; density and pose model stay below both.
+    // A model probe or toggle can replace the whole popup while a key is down.
+    // Restore by control identity, unless a disclosure requested its own focus.
+    var active = document.activeElement;
+    function focusKey(node) {
+      if (node.hasAttribute("data-bso-settings-toggle")) return "settings";
+      return node.id || node.getAttribute("aria-controls") || node.getAttribute("aria-label") || node.textContent;
+    }
+    var restore = active && root.contains(active) && !disclosureFocusTarget && !panelControlsFocusTarget;
+    var key = restore && focusKey(active);
     root.replaceChildren(header, intro, panelSection, trackerSection, densitySection, modelSection, racketModelSection, actions);
+    if (restore) {
+      var controls = root.querySelectorAll("button, select, [tabindex]");
+      var replacement = Array.from(controls).find(function (node) { return focusKey(node) === key; });
+      if (replacement) replacement.focus({ preventScroll: true });
+    }
     restoreDisclosureFocus();
     restorePanelControlsFocus();
   }
