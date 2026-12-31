@@ -107,9 +107,10 @@ test('formation, cover, breaks and two pressure links survive unrelated edits, n
       assert.equal(read().annotations.errors[id].pressure, null);
     }
   }
-  const { reviewNotesByVideo, ...unchanged } = storage.bvState;
+  const revised = structuredClone(storage.bvState);
+  const unchanged = structuredClone(revised);
+  delete unchanged.reviewNotesByVideo[key];
   assert.deepEqual(unchanged, before);
-  const revised = structuredClone(unchanged);
   for (const labels of [revised.manualLabelsByVideo[key], revised.manualLabels]) {
     labels.find(r => r.eventId === 'hit-464.66').shot = 'Drive';
   }
