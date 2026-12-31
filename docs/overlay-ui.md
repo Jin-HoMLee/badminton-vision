@@ -289,9 +289,9 @@ body's first sentence and the full body opens in a tooltip on hover or
 keyboard focus. The summary line is the keyboard-focusable trigger
 (`tabindex="0"`) and its `aria-describedby` points at the sibling
 `role="tooltip"` node that always holds the whole body, so no information is
-lost for keyboard or screen-reader users. Ellipsis clamping on the summary
-line (`overflow: hidden; text-overflow: ellipsis`) guarantees the callout
-never overflows its layout on the 360px popup width. The stylesheet shows the
+lost for keyboard or screen-reader users. The [compact product controls](product-controls.md) wrap that sentence at
+the 360px popup width. Focus or tap to read the detail and press Escape
+to dismiss it. The stylesheet shows the
 tooltip on `.bv-callout-copy:hover` / `:focus-within`; the contract markers
 are `data-bso-callout-compact`, `.bv-callout-body`, and `.bv-callout-tooltip`
 in `src/styles.css` and `src/ui.js`. Single-sentence bodies and callouts

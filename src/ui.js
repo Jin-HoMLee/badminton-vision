@@ -105,6 +105,129 @@
     return svg;
   }
 
+  // Illustrations, not measured flights. The compact tips shorten both arms
+  // about the endpoint; scaling the SVG would also thin the shaft.
+  var shotStyle = "arrows";
+  var compactShots = {
+    Serve: strokes.Serve,
+    Clear: "M2 10Q9 3 22 2M17.2 1.28L22 2L18 4.8",
+    Drop: "M2 5Q15 4 16 20L12.8 16.8M16 20L18.4 16",
+    Smash: "M2 3L22 21H16.4M22 21V15.4M2 9L10 16",
+    "Half Smash": "M2 5L21 18H16.2M21 18V13.2",
+    Lift: "M2 21Q10 1 22 5L18 2.6M22 5L18 8.2",
+    "Net Shot": "M5 15Q10 9 14 13Q16 15 16 21M12.8 17.8L16 21L19.2 17.8",
+    "Net Kill": "M4 4L15 21L10.2 18.6M15 21L16.6 15.4",
+    Push: "M3 9L19 14L15 10.8M19 14L14.2 16.4",
+    Drive: "M2 12H22L18 8M22 12L18 16",
+    Block: "M3 12H13L9 8M13 12L9 16M18 4V20"
+  };
+  var serveMarks = {
+    Short: "M32 9Q27 7 27 10.5C27 12.5 32 11 32 14Q32 17 27 15",
+    Flick: "M27.5 15.5V8.5H32M27.5 12H31",
+    High: "M27 8.5V15.5M27 12H32M32 8.5V15.5"
+  };
+  // Contact, curve, tip and rotation in the 40 by 26 side view.
+  var sketches = {
+    Serve: [10, 19, "Q20 5 29 21", 29, 21, 59],
+    Flick: [10, 19, "Q28 -3 37 21", 37, 21, 69],
+    High: [9, 19, "C17 -4 33 -4 38 21", 38, 21, 79],
+    Clear: [3, 10, "Q15 3 37 2.5", 37, 2.5, -9],
+    Drop: [3, 8, "C18 6 24 11 26 21", 26, 21, 79],
+    Smash: [3, 3, "L33 21", 33, 21, 31],
+    "Half Smash": [3, 5, "Q23 10 34 21", 34, 21, 45],
+    Lift: [14, 20, "C19 -2 31 -2 38 21", 38, 21, 73],
+    "Net Shot": [14, 18, "Q20 5 26 21", 26, 21, 69],
+    "Net Kill": [16, 5, "L26 21", 26, 21, 58],
+    Push: [14, 12, "Q26 10 34 21", 34, 21, 54],
+    Drive: [5, 12, "L37 12", 37, 12, 0],
+    Block: [5, 16, "Q20 5 26 21", 26, 21, 69]
+  };
+
+  function shotIcon(name, opts) {
+    opts = opts || {};
+    var style = opts.style || shotStyle;
+    var key = String(name).replace(/ serve$/, "");
+    var typed = Object.hasOwn(serveMarks, key);
+    if (!typed && !Object.hasOwn(compactShots, key)) return icon("help", 17);
+    var court = style === "court";
+    var sketch = court || style === "net";
+    var height = sketch ? (opts.inline ? 19 : 24) : 17;
+    var width = sketch ? (opts.inline ? 27 : 37) : typed ? 28 : 17;
+    var svg = svgEl("svg", { width: width, height: height, viewBox: sketch ? "0 0 40 26" : typed ? "0 0 40 24" : "0 0 24 24",
+      fill: "none", stroke: "currentColor", "stroke-width": sketch ? 1.9 : 1.75, "stroke-linecap": "round", "stroke-linejoin": "round",
+      "aria-hidden": "true", "data-bso-icon": name });
+    if (!sketch) {
+      svg.appendChild(svgEl("path", { d: typed ? strokes.Serve : compactShots[key] }));
+      if (typed) svg.appendChild(svgEl("path", { "data-serve": key[0], d: serveMarks[key], "stroke-width": 1.2 }));
+      return svg;
+    }
+    var [x, y, curve, endX, endY, angle] = sketches[key === "Short" ? "Serve" : key];
+    if (court) {
+      svg.appendChild(svgEl("rect", { width: 40, height: 26, rx: 3, fill: "var(--court-fill)", stroke: "none" }));
+      svg.appendChild(svgEl("path", { d: "M2 23H38M3 20v3M14 20v3M26 20v3M37 20v3", stroke: "var(--court-line)", "stroke-width": 1 }));
+    }
+    svg.appendChild(svgEl("path", { "data-net": "true", d: "M20 16V23M17.5 16h5M18 23h4", stroke: court ? "var(--text-primary)" : "var(--bv-secondary)", "stroke-width": 1.6 }));
+    var path = svgEl("g", { stroke: court ? "var(--lime-400)" : "currentColor" });
+    path.appendChild(svgEl("circle", { cx: x, cy: y, r: 1 }));
+    path.appendChild(svgEl("path", { d: `M${x} ${y}${curve}` }));
+    path.appendChild(svgEl("path", { transform: `translate(${endX} ${endY}) rotate(${angle})`, d: "M-2.8 -1.6L0 0L-2.8 1.6" }));
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function field(label, attrs, options) {
+    return el(options ? "select" : "input", Object.assign({}, attrs, {
+      className: "bv-field " + (attrs.className || ""), "aria-label": label
+    }), options);
+  }
+
+  function dismissibleHelp(trigger, container) {
+    function reset() { container.setAttribute("data-dismissed", "false"); }
+    trigger.addEventListener("focus", reset);
+    trigger.addEventListener("mouseenter", reset);
+    trigger.addEventListener("click", reset);
+    trigger.addEventListener("keydown", function (event) {
+      if (event.key !== "Escape" || container.getAttribute("data-dismissed") === "true") return;
+      event.preventDefault();
+      event.stopPropagation();
+      container.setAttribute("data-dismissed", "true");
+    });
+  }
+
+  function tool(name, label, opts) {
+    var control = iconButton(name, label, Object.assign({ iconSize: 17 }, opts));
+    control.className += " bv-tool";
+    dismissibleHelp(control, control);
+    control.appendChild(el("span", { className: "bv-tool-name", "aria-hidden": "true" }, [label]));
+    return control;
+  }
+
+  function disclosure(label, summary, id, expanded, onClick) {
+    return el("button", { className: "bv-link-button", type: "button", "aria-expanded": expanded, "aria-controls": id,
+      "aria-label": (expanded ? "Collapse " : "Expand ") + label, onClick: onClick },
+    [summary, icon(expanded ? "chevron-up" : "chevron-down", 16)]);
+  }
+
+  function choiceGroup(label, options, value, onChange) {
+    var group = segmented(options, value, onChange, true);
+    group.setAttribute("aria-label", label);
+    var buttons = Array.from(group.children);
+    buttons.forEach(function (control) {
+      control.setAttribute("aria-label", control.textContent);
+      control.setAttribute("tabindex", control.getAttribute("aria-checked") === "true" ? "0" : "-1");
+      control.addEventListener("keydown", function (event) {
+        var step = ["ArrowRight", "ArrowDown"].includes(event.key) ? 1 : ["ArrowLeft", "ArrowUp"].includes(event.key) ? -1 : 0;
+        if (!step) return;
+        event.preventDefault();
+        var enabled = buttons.filter(function (item) { return !item.disabled; });
+        var next = enabled[(enabled.indexOf(control) + step + enabled.length) % enabled.length];
+        next.focus();
+        next.click();
+      });
+    });
+    return group;
+  }
+
   function button(label, opts) {
     opts = opts || {};
     var children = [];
@@ -230,12 +353,14 @@
     var copyChildren = [title ? el("strong", {}, [title]) : null];
     if (compact) {
       var tooltipId = "bv-callout-tooltip-" + (++calloutTooltipSeq);
-      copyChildren.push(el("span", { className: "bv-callout-body", tabindex: "0", "aria-describedby": tooltipId }, [summary]));
+      var summaryTrigger = el("span", { className: "bv-callout-body", tabindex: "0", "aria-describedby": tooltipId }, [summary]);
+      copyChildren.push(summaryTrigger);
       copyChildren.push(el("span", { className: "bv-callout-tooltip", id: tooltipId, role: "tooltip" }, [fullText]));
     } else {
       copyChildren.push(el("span", { className: "bv-callout-body" }, [body]));
     }
     var content = [el("span", { className: "bv-callout-icon" }, [icon(iconName, 14)]), el("span", { className: "bv-callout-copy" }, copyChildren)];
+    if (compact) dismissibleHelp(summaryTrigger, content[1]);
     if (opts.onDismiss) content.push(iconButton("x", "Dismiss", { size: "sm", onClick: opts.onDismiss }));
     var attrs = { className: "bv-callout " + (tone || "guide"), role: tone === "warn" ? "status" : null };
     if (compact) attrs["data-bso-callout-compact"] = "true";
@@ -340,10 +465,31 @@
 
   function infoTip(term, body) {
     var wrapper = el("span", { style: { position: "relative", display: "inline-flex" } });
-    var trigger = iconButton("help", term ? "What is " + term + "?" : "More information", { size: "sm" });
-    var tooltip = el("span", { role: "tooltip", style: { display: "none", position: "absolute", zIndex: 40, width: "244px", left: "50%", bottom: "calc(100% + 8px)", transform: "translateX(-50%)", padding: "9px 11px", borderRadius: "var(--radius-md)", background: "var(--ink-800)", border: "1px solid var(--border-subtle)", boxShadow: "var(--shadow-raised)", textAlign: "left" } }, [term ? el("strong", { className: "bv-label", style: { color: "var(--lime-500)" } }, [term]) : null, el("span", { style: { display: "block", marginTop: "4px", font: "var(--type-ui-sm)", fontSize: "var(--fs-12)", color: "var(--text-body)" } }, [body])]);
-    function setOpen(open) { tooltip.style.display = open ? "block" : "none"; }
-    trigger.addEventListener("mouseenter", function () { setOpen(true); }); trigger.addEventListener("mouseleave", function () { setOpen(false); }); trigger.addEventListener("focus", function () { setOpen(true); }); trigger.addEventListener("blur", function () { setOpen(false); }); trigger.addEventListener("click", function () { setOpen(tooltip.style.display === "none"); }); wrapper.appendChild(trigger); wrapper.appendChild(tooltip); return wrapper;
+    var trigger = iconButton("help", term ? "What is " + term + "?" : "More information", { size: "sm", iconSize: 16 });
+    var tooltip = el("span", { role: "tooltip", style: { display: "none", position: "absolute", zIndex: 40, width: "min(244px, 80vw)", left: "50%", bottom: "100%", padding: "9px 11px", borderRadius: "var(--radius-md)", background: "var(--ink-800)", border: "1px solid var(--border-subtle)", boxShadow: "var(--shadow-raised)", textAlign: "left" } }, [term ? el("strong", { className: "bv-label", style: { color: "var(--lime-500)" } }, [term]) : null, el("span", { style: { display: "block", marginTop: "4px", font: "var(--type-ui-sm)", fontSize: "var(--fs-12)", color: "var(--text-body)" } }, [body])]);
+    function setOpen(open) {
+      tooltip.style.display = open ? "block" : "none";
+      if (!open) return;
+      var center = wrapper.getBoundingClientRect().left + wrapper.offsetWidth / 2;
+      var width = tooltip.offsetWidth;
+      tooltip.style.left = Math.max(8, Math.min(center - width / 2, window.innerWidth - width - 8)) - wrapper.getBoundingClientRect().left + "px";
+    }
+    tooltip.id = "bv-help-" + (++calloutTooltipSeq);
+    trigger.setAttribute("aria-describedby", tooltip.id);
+    trigger.addEventListener("mouseenter", function () { setOpen(true); });
+    wrapper.addEventListener("mouseleave", function () { if (document.activeElement !== trigger) setOpen(false); });
+    trigger.addEventListener("focus", function () { setOpen(true); });
+    trigger.addEventListener("blur", function () { setOpen(false); });
+    trigger.addEventListener("click", function () { setOpen(true); });
+    trigger.addEventListener("keydown", function (event) {
+      if (event.key !== "Escape" || tooltip.style.display === "none") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+    });
+    wrapper.appendChild(trigger);
+    wrapper.appendChild(tooltip);
+    return wrapper;
   }
 
   function scoreBoard(rows, time, choose, scope, block) {
@@ -378,5 +524,5 @@
     return board;
   }
 
-  root.BVUI = { scoreBoard: scoreBoard, el: el, icon: icon, button: button, iconButton: iconButton, badge: badge, kbd: kbd, confidence: confidence, statusChip: statusChip, panel: panel, callout: callout, stepDots: stepDots, segmented: segmented, toggle: toggle, chip: chip, stat: stat, mixBar: mixBar, strokeFeedItem: strokeFeedItem, suggestionRow: suggestionRow, dimensionAxis: dimensionAxis, shotPicker: shotPicker, courtDiagram: courtDiagram, legend: legend, rallyRow: rallyRow, emptyState: emptyState, infoTip: infoTip };
+  root.BVUI = { shotIcon, shotStyle, field, tool, disclosure, choiceGroup, scoreBoard: scoreBoard, el: el, icon: icon, button: button, iconButton: iconButton, badge: badge, kbd: kbd, confidence: confidence, statusChip: statusChip, panel: panel, callout: callout, stepDots: stepDots, segmented: segmented, toggle: toggle, chip: chip, stat: stat, mixBar: mixBar, strokeFeedItem: strokeFeedItem, suggestionRow: suggestionRow, dimensionAxis: dimensionAxis, shotPicker: shotPicker, courtDiagram: courtDiagram, legend: legend, rallyRow: rallyRow, emptyState: emptyState, infoTip: infoTip };
 })(typeof globalThis !== "undefined" ? globalThis : window);

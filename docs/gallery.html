@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Badminton Vision · Component gallery</title>
+  <link rel="stylesheet" href="../dist/styles.css">
+  <style>
+    main { max-width: 1000px; margin: auto; padding: 16px; overflow-wrap: anywhere; }
+    header, .example, .scale, .sample { display: flex; flex-wrap: wrap; align-items: center; gap: var(--bv-gap); }
+    header { gap: 12px; }
+    h1, h2 { font: 600 1.375rem/1.25 var(--font-display); color: var(--text-primary); }
+    h2 { font-size: 1rem; margin: 0 0 8px; }
+    p, li { font: var(--bv-body); max-width: 75ch; }
+    p { margin: 6px 0 12px; }
+    .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
+    section, details { padding: 16px; border-radius: 12px; background: var(--bv-panel); min-width: 0; }
+    section + section, .columns, details { margin-top: 16px; }
+    .columns section { margin: 0; }
+    .scale { color: var(--bv-selected); gap: 12px; }
+    .scale svg:first-of-type { width: 56px; height: 56px; }
+    .sample { min-height: var(--bv-row); justify-content: space-between; border-bottom: 1px solid var(--border-hairline); }
+    .sample:last-child { border: 0; }
+    .sample span { display: flex; gap: 12px; align-items: center; }
+    .example { justify-content: space-between; margin-block: 8px; }
+    .example .bv-toggle { width: 100%; }
+    summary { cursor: pointer; min-height: var(--bv-row); color: var(--accent); }
+    #shadow { display: block; min-width: 0; }
+  </style>
+</head>
+<body>
+  <main>
+    <header><img src="../dist/design-system/assets/logo-mark.svg" width="32" alt=""><h1>Badminton Vision</h1></header>
+    <section class="bv-product">
+      <h2>Shot guide</h2>
+      <p>Clear starts high and keeps rising. Net shot turns down close to the tape. Compare the enlarged arrows with the 17 px originals.</p>
+      <div id="compare" class="columns"></div>
+    </section>
+    <div id="shots" class="columns"></div>
+    <p>These paths illustrate shots, not recorded flights. Keep the shot name visible. The dot marks contact, the middle post marks the net. Only the court strip shows service lines.</p>
+    <div class="columns">
+      <section class="bv-product"><h2>Document controls</h2><div id="document"></div></section>
+      <section><h2>Shadow controls</h2><div id="shadow"></div></section>
+    </div>
+    <details class="bv-product">
+      <summary>Usage and update checklist</summary>
+      <ol>
+        <li>Give the next action the lime fill. Use a check and outline for selection, not approval. Keep attack and defence separate from player identity.</li>
+        <li>Pair model fields with visible labels. Name tools even when only the icon shows. Keep disabled reasons nearby and let long labels wrap.</li>
+        <li>Try both examples with Tab, arrows, Space and Escape. Change the shot, practise a failed save and retry. Examples reset on reload and never read or write a match.</li>
+        <li>Update the shared role or BVUI control first, then its example, usage note, state table and focused test. Rebuild and compare both roots at 320 and 360 px, with large text, touch, forced colours and reduced motion.</li>
+        <li>Run the project checks and inspect the package. Keep this page outside the extension. See <a href="product-controls.md">the maintenance guide</a>.</li>
+      </ol>
+    </details>
+  </main>
+  <script src="../dist/ui.js"></script>
+  <script src="gallery.js"></script>
+</body>
+</html>

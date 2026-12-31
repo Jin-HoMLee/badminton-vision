@@ -273,6 +273,8 @@ discovery covers `tests/`, `test/`, and `analysis/test/` without relying on
 shell wildcard expansion on Windows.
 
 Run `npm run build` before running package tests directly with `node --test`.
+For the popup controls and shot illustrations, open the [offline gallery](docs/gallery.html) after building. See the [product controls guide](docs/product-controls.md) for states and update checks.
+
 The tracked `dist/` snapshot is not the package inventory. `tests/build.test.mjs`
 compares the rebuilt files against `expectedFiles`, including
 `offscreen/hough-court-lines-adapter.js`.

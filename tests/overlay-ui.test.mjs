@@ -672,3 +672,36 @@ test("a failed racket model switch keeps the cause in the tooltip with a concise
   assert.equal(switches.length, 1);
   assert.equal(switches[0].modelId, "yolo-world-racket-detector-v1", "the user's selection is what reached the offscreen analyzer");
 });
+
+test("compact shot guide keeps the approved high Clear, low Net shot and typed shuttles distinct at 17 px", async () => {
+  const context = vm.createContext({ document: new FakeDocument() });
+  vm.runInContext(await read("src/ui.js"), context);
+  const { shotIcon, icon } = context.BVUI;
+  const clear = shotIcon("Clear");
+  assert.equal(clear.getAttribute("height"), "17");
+  assert.equal(clear.querySelector("path").getAttribute("d"), "M2 10Q9 3 22 2M17.2 1.28L22 2L18 4.8");
+  assert.equal(shotIcon("Net Shot").querySelector("path").getAttribute("d"), "M5 15Q10 9 14 13Q16 15 16 21M12.8 17.8L16 21L19.2 17.8");
+  const shuttle = icon("Serve").querySelector("path").getAttribute("d");
+  for (const name of ["Serve", "Short serve", "Flick serve", "High serve"]) {
+    const picture = shotIcon(name);
+    assert.equal(picture.querySelector("path").getAttribute("d"), shuttle);
+    assert.equal(picture.querySelector("[data-serve]")?.getAttribute("data-serve"), name === "Serve" ? undefined : name[0]);
+  }
+  for (const style of ["net", "court"]) {
+    const sketch = shotIcon("Lift", { style, inline: true });
+    assert.equal(sketch.getAttribute("width"), "27");
+    assert.ok(sketch.querySelector("circle"));
+    assert.ok(sketch.querySelector("[data-net]"));
+    assert.equal(Boolean(sketch.querySelector("rect")), style === "court");
+  }
+});
+
+test("compact popup names both model fields and exposes the selected density to keyboard users", async () => {
+  const { app } = await createPopupSession();
+  assert.equal(app.querySelector("[data-bso-model-selector]").getAttribute("aria-label"), "Pose Detection Model");
+  assert.equal(app.querySelector("[data-bso-racket-model-selector]").getAttribute("aria-label"), "Racket Detection Model");
+  const group = app.querySelector('[role="radiogroup"]');
+  assert.equal(group.getAttribute("aria-label"), "How much to show");
+  assert.equal(group.querySelector('[aria-checked="true"]').getAttribute("tabindex"), "0");
+  assert.equal(group.querySelector('[aria-checked="false"]').getAttribute("tabindex"), "-1");
+});
