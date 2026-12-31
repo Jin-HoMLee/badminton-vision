@@ -50,7 +50,7 @@ Implementation and runtime details live in [`docs/runtime.md`](docs/runtime.md) 
 
 ## 1. Product promise
 
-While a user watches a badminton match on `youtube.com/watch`, Badminton Stats Overlay (BSO) builds a rally timeline and lightweight statistics locally. It adds a sibling overlay over the player; it never pauses, mutes, resizes, replaces, or re-renders the YouTube video. In either rally timeline, choosing a rally bar or moving the playhead deliberately seeks the video. The Match editor also lets you mark points and jump to a game or a serve by score. Selecting shots and filtering or returning from Match summary never seek. Automatic analysis is a suggestion layer. Manual labeling is always available and exports portable CSV data.
+While a user watches a badminton match on `youtube.com/watch`, Badminton Stats Overlay (BSO) builds a rally timeline and lightweight statistics locally. It adds a sibling overlay over the player; it never pauses, mutes, resizes, replaces, or re-renders the YouTube video. In either rally timeline, choosing a rally bar or moving the playhead deliberately seeks the video. The Match editor also lets you mark points and jump to a game or a serve by score. Selecting shots, filtering or opening the editor from Match summary never seeks. Only **Go to serve** requests a jump from the review tools. Automatic analysis is a suggestion layer. Manual labeling is always available and exports portable CSV data.
 
 The product is designed for broadcast/pro footage and personal YouTube uploads. There is no account, upload, remote inference service, token meter, or required companion app in the MVP.
 
@@ -126,7 +126,7 @@ Manual doubles is the exception to the automatic tracking deferral in §9: choos
 
 ### 4.5 Match summary / export
 
-The summary must show match duration, rally/shot counts, average rally length, shot mix, winner/error attribution, and a ranked list of top rallies. Each top rally shows its video timestamp and index score. Summary timestamps are for reference and do not seek the player.
+The summary must show match duration, rally/shot counts, average rally length, shot mix, winner/error attribution, and a ranked list of top rallies. Each top rally shows its video timestamp and index score. Summary timestamps are for reference and do not seek the player. The [match review tools](docs/manual-labeling.md#review-a-match) compare confirmed openings, bookmark rallies, split doubles roles and record misses. Rally check is in the Match editor.
 
 CSV must preserve the shuttle-insights-compatible fields:
 

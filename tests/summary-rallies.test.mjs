@@ -1,3 +1,4 @@
+import { savedPractice } from "./review-match.mjs";
 import { reviewCases } from "./saved-review-cases.mjs";
 import { matchWorker } from "./match-worker.mjs";
 import assert from "node:assert/strict";
@@ -24,6 +25,8 @@ class Element {
   style = {};
   constructor(tag) { this.tag = tag; }
   appendChild(child) { this.children.push(child); }
+  append(...children) { this.children.push(...children); }
+  get childNodes() { return this.children; }
   replaceChild(node, previous) { this.children.splice(this.children.indexOf(previous), 1, node); }
   replaceChildren(...children) { this.children = children; }
   setAttribute(name, value) { this[name] = value; }
@@ -775,4 +778,44 @@ test("saved review lookup rechecks export and queued opening ownership", async (
     assert.equal(await pending, name === "usable", name);
     assert.equal(page.files.length, name === "usable" ? 1 : 0, name);
   }
+});
+
+// Approved shared review: the saved score changes while the summary stays open.
+test("summary rechecks the partner split on score undo and protects a queued note across a video switch", async () => {
+  const initial = savedPractice(), key = initial.videoKey;
+  const page = summary(initial);
+  const { send } = matchWorker(page.storage);
+  const rally = initial.rallyReviewsByVideo[key].intervals[21];
+  const pick = page.app.nodes.find(n => n["aria-label"] === "Check rally");
+  pick.change({ target: { value: rally.id } });
+  let response;
+  page.chrome.runtime = { sendMessage(message, callback) { response = send(message).then(callback); } };
+  page.button("Confirm first 3 shots").click();
+  await response;
+  page.respond();
+  const confirmed = structuredClone(page.storage.bvState);
+  const edit = (state, previous, version) => send({ type: "STORE_MATCH", key, state, previous, version, checks: confirmed.openingsByVideo[key] });
+  const scored = structuredClone(confirmed);
+  scored.scoresByVideo[key] = labeler.recordScore(scored.rallyReviewsByVideo[key], scored.scoresByVideo[key], rally.id, { result: "A" });
+  assert.equal(await edit(scored, "", "point"), true);
+  page.refresh();
+  assert.match(page.app.text, /7 of 10 won/);
+  assert.ok(page.button("Partner · 5/6 won"));
+  assert.ok(page.button("Server · 2/4 won"));
+  assert.equal(await edit(confirmed, "point", "undo"), true);
+  page.refresh();
+  assert.ok(page.button("Partner · 4/5 won"));
+  assert.match(page.app.text, /6 of 9 won/);
+  const pattern = page.app.nodes.find(n => n.tag === "details" && n.text.includes("6 of 9 won"));
+  pattern.open = true;
+  pattern.toggle();
+  page.button("Bookmark").click();
+  const leaving = send({ type: "STORE_MATCH", state: saved() });
+  await response;
+  assert.equal(await leaving, true);
+  assert.equal(page.storage.bvState.reviewNotesByVideo[key].bookmarks.items[0].intervalId, initial.rallyReviewsByVideo[key].intervals[5].id);
+  assert.deepEqual(page.storage.bvState.scoresByVideo[key], confirmed.scoresByVideo[key]);
+  assert.deepEqual(page.storage.bvState.manualLabelsByVideo[key], initial.manualLabelsByVideo[key]);
+  page.respond();
+  assert.doesNotMatch(page.app.text, /Points won on serve/);
 });

@@ -1,3 +1,4 @@
+import { savedPractice } from "./review-match.mjs";
 import { reviewCases } from "./saved-review-cases.mjs";
 import { matchWorker } from "./match-worker.mjs";
 import rallyModel from "../src/rally-labeler.js";
@@ -27,6 +28,7 @@ const contentBundleSources = [
   "src/rally-labeler.js",
   "src/state.js",
   "src/ui.js",
+  ...["openings", "doubles", "bookmarks", "errors", "rally-check", "match", "view"].map(name => `src/review-tools/${name}.js`),
   "src/hough-guidance.js",
   "src/content.js"
 ];
@@ -88,6 +90,11 @@ class FakeNode {
     return child;
   }
 
+  append(...children) { children.forEach(child => this.appendChild(child)); }
+  replaceWith(node) {
+    this.parentNode.insertBefore(node, this);
+    this.remove();
+  }
   replaceChildren(...children) {
     this.children = [];
     children.forEach((child) => this.appendChild(child));
@@ -237,7 +244,7 @@ async function createSession({ useWorker = false, videoUrl = "https://www.youtub
       else { hydrated = true; storageReads.push(callback); }
     };
     chromeApi.runtime.sendMessage = (message, callback) => {
-      if (message.type !== "STORE_MATCH") return callback?.();
+      if (!["STORE_MATCH", "REVIEW_NOTE"].includes(message.type)) return callback?.();
       pending.push(worker.send(message).then(callback));
     };
   }
@@ -264,7 +271,7 @@ async function createSession({ useWorker = false, videoUrl = "https://www.youtub
   context.removeEventListener = (name, listener) => { windowListeners[name] = (windowListeners[name] || []).filter((item) => item !== listener); };
   const files = bundle
     ? []
-    : ["src/rally-labeler.js", "src/state.js", "analysis/index.js", "src/calibration.js", "src/panel-layout.js", "src/seed-card.js", "src/fixtures.js", "src/review.js", "src/provenance.js", "src/analysis.js", "src/ui.js", "src/hough-guidance.js", "src/content.js"];
+    : ["src/rally-labeler.js", "src/state.js", "analysis/index.js", "src/calibration.js", "src/panel-layout.js", "src/seed-card.js", "src/fixtures.js", "src/review.js", "src/provenance.js", "src/analysis.js", "src/ui.js", ...contentBundleSources.filter(file => file.includes("review-tools/")), "src/hough-guidance.js", "src/content.js"];
   if (!bundle) {
     context.BVRuntime = {
       startIntegratedRuntime: (options = {}) => {
@@ -5190,4 +5197,57 @@ test("saved review lookup protects the editor from overwriting blocked rallies",
     if (review) assert.deepEqual(structuredClone(stored), review, name);
     else assert.equal(stored.intervals.length, 0);
   }
+});
+
+// Approved Rally check journey: cancel a stale preview after marking a hit, then undo and redo a pending gap around another save.
+test("review tools keep the saved hit, bookmarks and playback separate from timing history", async () => {
+  const state = savedPractice();
+  const { live, find, press, key, marks } = await hitEditor(state, state.videoUrl);
+  const current = () => live.context.BVMatchTools.snapshot(live.storage.bvState, key, "active");
+  const row = current().rallies[7];
+  const target = live.context.BVMatchTools.ref(current(), row);
+  const open = { type: "EDIT_RALLY", key, rally: row.id, target, version: current().version };
+  let ok;
+  const reply = response => { ok = response.ok; };
+  live.onMessage(open, {}, reply);
+  assert.equal(ok, true);
+  assert.equal(live.video.currentTime, 12);
+  live.onMessage({ ...open, target: { ...target, startMs: 0 }, type: "GO_TO_SERVE" }, {}, reply);
+  assert.equal(ok, false);
+  assert.equal(live.video.currentTime, 12);
+  live.onMessage({ ...open, type: "GO_TO_SERVE" }, {}, reply);
+  assert.equal(live.video.currentTime, 196);
+  const mark = { type: "REVIEW_NOTE", key, command: { kind: "bookmarks", context: live.context.BVMatchTools.context(current()), value: { items: [target] } } };
+  assert.ok(await live.worker.send(mark));
+  const fold = find(".bv-match-tools").querySelector("details");
+  fold.open = true;
+  fold.dispatchEvent({ type: "toggle" });
+  function choose(kind) {
+    const picker = find('[aria-label="Timing to check"]');
+    picker.selectedIndex = live.context.BVRallyCheck.inspect(current()).findIndex(check => check.kind === kind);
+    assert.notEqual(picker.selectedIndex, -1);
+    picker.dispatchEvent({ type: "change" });
+  }
+  choose("end");
+  press("Preview timing");
+  press("Mark hit");
+  await live.drain();
+  press("Cancel timing");
+  assert.equal(current().rallies.at(-1).endMs, 1003600);
+  choose("gap");
+  press("Add pending rally");
+  await live.drain();
+  assert.equal(current().rallies.length, 38);
+  find("[data-bso-rally-undo]").click();
+  await live.drain();
+  assert.equal(current().rallies.length, 37);
+  assert.ok(await live.worker.send({ ...mark, command: { ...mark.command, context: live.context.BVMatchTools.context(current()), value: { question: "When do I cover the net?" } } }));
+  find("[data-bso-rally-redo]").click();
+  await live.drain();
+  assert.equal(current().rallies.length, 38);
+  assert.equal(current().annotations.bookmarks.question, "When do I cover the net?");
+  assert.equal(current().annotations.bookmarks.items[0].intervalId, row.id);
+  assert.equal(marks()[0].timeMs, 196000);
+  assert.equal(live.video.currentTime, 196);
+  assert.equal(live.runtimeStarts, 0);
 });

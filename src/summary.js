@@ -264,6 +264,16 @@
     var button = disclosureButton(key, id, rallyId == null ? title : count, panel, title);
     return { button: button, panel: panel };
   }
+  async function openEditor(id, request, failed) {
+    var tabId = Number(new URLSearchParams(window.location.search).get("tab"));
+    try {
+      var tabs = await chrome.tabs.query({ url: ["*://www.youtube.com/*", "*://youtube.com/*", "*://m.youtube.com/*"] });
+      var tab = tabs.find(function (item) { return (!tabId || item.id === tabId) && window.BVState.videoKeyForUrl(item.url) === openingKey; });
+      if (!tab || !(await chrome.tabs.sendMessage(tab.id, { type: request.seek ? "GO_TO_SERVE" : "EDIT_RALLY", key: openingKey, rally: id, target: request.target, version: request.version }))?.ok) throw Error();
+      await chrome.tabs.update(tab.id, { active: true });
+      await chrome.windows.update(tab.windowId, { focused: true });
+    } catch (_) { failed("Check the latest rally and open the matching video first."); }
+  }
   function openingCheck(groups, intervalIds) {
     var map = (storedState.openingsByVideo || {})[openingKey];
     var version = (storedState.matchVersions || {})[openingKey] || "";
@@ -288,16 +298,7 @@
         reviewSnapshot = null; readStorage();
       });
     }
-    async function edit() {
-      var tabId = Number(new URLSearchParams(window.location.search).get("tab"));
-      try {
-        var tabs = await chrome.tabs.query({ url: ["*://www.youtube.com/*", "*://youtube.com/*", "*://m.youtube.com/*"] });
-        var tab = tabs.find(function (item) { return (!tabId || item.id === tabId) && window.BVState.videoKeyForUrl(item.url) === openingKey; });
-        if (!tab || !(await chrome.tabs.sendMessage(tab.id, { type: "EDIT_RALLY", key: openingKey, rally: id }))?.ok) throw Error();
-        await chrome.tabs.update(tab.id, { active: true });
-        await chrome.windows.update(tab.windowId, { focused: true });
-      } catch (_) { refresh("Open the matching video and its Match editor first."); }
-    }
+    function edit() { openEditor(id, {}, refresh); }
     return ui.el("section", { className: "bv-opening-check" }, [
       ui.el("h3", {}, [ui.icon("Serve"), "First 3 shots"]), selector,
       ui.button("Next unchecked", { icon: "arrow-right", size: "sm", disabled: !next, onClick: function () { selectedOpening = next.group.id; refresh(); } }),
@@ -359,6 +360,7 @@
       breakdown = window.BVAnalysis.groupLabels(model.checkable, records);
       details.push(openingCheck(breakdown.groups, model.intervalIds));
     }
+    if (model.checkable) details.push(reviewTools.mount(storedState, openingKey, selectedOpening, gameScope));
     if (model.rows.length) {
       var actions = { approve: "Approved", correction: "Corrected", addition: "Added" };
       var labels = ["Rally", "Start", "End", "Duration", "Review"];
@@ -395,6 +397,21 @@
   }
   window.BVSummary = Object.freeze({ reviewedRallies: reviewedRallies, manualSummaryViewModel: manualSummaryViewModel });
   if (!app) return;
+  var reviewTools = window.BVReviewView.create({
+    ready: function (match) {
+      var latest = window.BVMatchTools.snapshot(storedState, openingKey, "active");
+      return latest && window.BVMatchTools.same(window.BVMatchTools.context(match), window.BVMatchTools.context(latest));
+    },
+    open: function (rally, match, seek, failed) {
+      return openEditor(rally.id, { target: window.BVMatchTools.ref(match, rally), version: match.version, seek: seek }, failed);
+    },
+    refresh: function () { reviewSnapshot = null; readStorage(); },
+    select: function (id) {
+      selectedOpening = id; reviewSnapshot = null; render();
+      patternControls.get("opening-selector")?.focus();
+    }
+  });
+
   function copyTimestamp(rally) {
     var text = formatTime(rally.startSec);
     notice = "Timestamp " + text + " ready. Playback was not changed.";
@@ -579,7 +596,7 @@
     var after = [overview, mixes, topRallies, landingMap];
     // A confirmation can change without altering a single label or rally.
     var snapshot = review && JSON.stringify([review, manualSummary.records, openingHits, (storedState.matchVersions || {})[openingKey],
-      (storedState.openingsByVideo || {})[openingKey]]);
+      storedState.reviewNotesByVideo?.[openingKey], storedState.reviewEpochs?.[openingKey], (storedState.openingsByVideo || {})[openingKey]]);
     if (snapshot && snapshot === reviewSnapshot) {
       // A detached button loses an in-progress pointer or Space press, even
       // if the replacement regains focus before release.
