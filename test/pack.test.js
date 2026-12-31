@@ -10,20 +10,27 @@ test('pack preserves the existing archive when zip fails', () => {
   try {
     fs.mkdirSync(path.join(project, 'scripts'), { recursive: true });
     fs.mkdirSync(path.join(project, 'dist'), { recursive: true });
-    fs.writeFileSync(path.join(project, 'scripts/pack.mjs'), fs.readFileSync('scripts/pack.mjs'));
-    fs.writeFileSync(path.join(project, 'dist/manifest.json'), JSON.stringify({ version: '9.9.9' }));
-    const archive = path.join(project, 'badminton-vision-extension-v9.9.9.zip');
+    fs.copyFileSync('scripts/pack.mjs', path.join(project, 'scripts/pack.mjs'));
+    const manifest = fs.readFileSync('dist/manifest.json', 'utf8');
+    fs.writeFileSync(path.join(project, 'dist/manifest.json'), manifest);
+    const { version } = JSON.parse(manifest);
+    const archive = path.join(project, `badminton-vision-extension-v${version}.zip`);
     fs.writeFileSync(archive, 'known-good-release');
+
+    // Windows execFile ignores shebangs. Node is a native executable on both
+    // platforms and rejects zip's flags, even when Info-ZIP is installed.
     const bin = path.join(project, 'bin');
     fs.mkdirSync(bin);
-    const failingZip = path.join(bin, 'zip');
-    fs.writeFileSync(failingZip, '#!/usr/bin/env node\nprocess.exit(1);\n', { mode: 0o755 });
+    const failingZip = path.join(bin, process.platform === 'win32' ? 'zip.exe' : 'zip');
+    fs.copyFileSync(process.execPath, failingZip, fs.constants.COPYFILE_FICLONE);
     const result = spawnSync(process.execPath, [path.join(project, 'scripts/pack.mjs')], {
       cwd: project,
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      env: { PATH: bin },
       encoding: 'utf8'
     });
-    assert.notEqual(result.status, 0);
+    assert.ifError(result.error);
+    assert.ok(result.status > 0, `expected pack to fail, got ${result.status}: ${result.stderr}`);
+    assert.match(result.stderr, /zip(?:\.exe)?: bad option:/);
     assert.equal(fs.readFileSync(archive, 'utf8'), 'known-good-release');
   } finally {
     fs.rmSync(project, { recursive: true, force: true });
