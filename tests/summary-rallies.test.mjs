@@ -26,6 +26,7 @@ class Element {
   constructor(tag) { this.tag = tag; }
   appendChild(child) { this.children.push(child); }
   append(...children) { this.children.push(...children); }
+  focus() { this.focused = true; }
   get childNodes() { return this.children; }
   replaceChild(node, previous) { this.children.splice(this.children.indexOf(previous), 1, node); }
   replaceChildren(...children) { this.children = children; }
@@ -62,7 +63,7 @@ function summary(initial = saved()) {
   const respond = () => reads.shift()(storage);
   respond();
   const button = (name = "Rallies CSV") => app.nodes.find(node => node.tag === "button" && node.text === name);
-  return { app, files, storage, respond, button, chrome: context.chrome, model: context.BVSummary.reviewedRallies, analysis: context.BVAnalysis,
+  return { app, files, storage, respond, button, tools: context.BVMatchTools, errors: context.BVReviewErrors, chrome: context.chrome, model: context.BVSummary.reviewedRallies, analysis: context.BVAnalysis,
     refresh() { notify({ bvState: {} }, "local"); respond(); } };
 }
 
@@ -701,6 +702,11 @@ test("game selection filters reviewed rallies and openings, Match restores unsco
   assert.deepEqual(options(), [rows[1].id]);
   assert.match(table(), /9–8/);
   assert.doesNotMatch(table(), /0–0/);
+  const scope = app.nodes.find(n => n["aria-label"] === "Scope");
+  scope.selectedIndex = scope.children.findIndex(option => option.text === "Game 1");
+  scope.change();
+  assert.deepEqual(options(), [rows[0].id]);
+  assert.match(table(), /0–0/);
   button("Match").click();
   assert.deepEqual(options(), rows.map(row => row.id));
   assert.ok(table().includes(rows.at(-1).id));
@@ -780,7 +786,6 @@ test("saved review lookup rechecks export and queued opening ownership", async (
   }
 });
 
-// Approved shared review: the saved score changes while the summary stays open.
 test("summary rechecks the partner split on score undo and protects a queued note across a video switch", async () => {
   const initial = savedPractice(), key = initial.videoKey;
   const page = summary(initial);
@@ -818,4 +823,72 @@ test("summary rechecks the partner split on score undo and protects a queued not
   assert.deepEqual(page.storage.bvState.manualLabelsByVideo[key], initial.manualLabelsByVideo[key]);
   page.respond();
   assert.doesNotMatch(page.app.text, /Points won on serve/);
+});
+
+// Private question edits must keep the original saved base across summary refreshes.
+test("bookmark picker survives refresh and a dirty question cannot overwrite another tab", () => {
+  const state = savedPractice(), key = state.videoKey;
+  const page = summary(state);
+  const fold = page.app.nodes.find(n => n.tag === "details" && n.text.includes("Bookmarks"));
+  fold.open = true; fold.toggle();
+  const picker = () => page.app.nodes.find(n => n["aria-label"] === "Rally to bookmark");
+  const field = () => page.app.nodes.find(n => n.tag === "textarea");
+  const type = text => { field().value = text; field().input(); };
+  picker().change({ target: { value: "serve-196" } });
+  type("Draft"); type("");
+  state.reviewNotesByVideo = { [key]: { schema: 1, revision: 1, bookmarks: { videoKey: key, items: [], question: "Who covers?" } } };
+  page.refresh();
+  assert.equal(picker().value, "serve-196");
+  assert.equal(field().value, "Who covers?");
+  type("At the net?");
+  state.reviewNotesByVideo[key].bookmarks.question = "When do I move?";
+  state.reviewNotesByVideo[key].revision++;
+  page.refresh();
+  assert.equal(field().value, "At the net?");
+  assert.match(page.app.text, /Saved: When do I move/);
+  let sends = 0;
+  page.chrome.runtime = { sendMessage() { sends++; throw Error("Disconnected"); } };
+  type("On the smash?"); field().change();
+  assert.equal(sends, 0);
+  page.button("Use saved question").click(); page.respond();
+  type("Where do I move?"); field().change(); page.respond();
+  assert.equal(sends, 1);
+  assert.equal(field().value, "Where do I move?");
+  let reply;
+  page.chrome.runtime.sendMessage = (_, done) => { reply = done; };
+  page.button("Retry note").click();
+  const panel = () => page.app.nodes.find(n => n.className === "bv-match-tools");
+  assert.equal(panel().inert, true);
+  reply(false); page.respond();
+  assert.equal(panel().inert, false);
+  assert.equal(field().value, "Where do I move?");
+});
+
+// Errors and Bookmarks share a saved result, not a navigation command.
+test("selecting pressure reveals its neighbours and a bookmark names the winning side", () => {
+  const state = savedPractice(), key = state.videoKey;
+  const page = summary(state);
+  const read = () => page.tools.snapshot(state, key, "active");
+  const point = read().rallies[14];
+  const id = point.id;
+  const items = [page.tools.ref(read(), point)];
+  state.reviewNotesByVideo = { [key]: { schema: 1, bookmarks: { videoKey: key, items, question: "" } } };
+  for (const change of [{ type: "miss", eventId: point.shots[4].eventId }, { type: "call", call: "forced" },
+    { type: "pressure", eventId: point.shots[3].eventId }]) {
+    state.reviewNotesByVideo[key].errors = { [id]: page.errors.edit({ ...read(), rallyId: id }, change) };
+  }
+  page.refresh();
+  function open(name) {
+    const fold = page.app.nodes.find(n => n.tag === "details" && n.text.includes(name));
+    fold.open = true; fold.toggle();
+    return fold;
+  }
+  assert.match(open("Bookmarks").text, /Side B won/);
+  open("Errors");
+  page.app.nodes.find(n => n["aria-label"] === "Review a miss").change({ target: { value: id } });
+  page.button("Select pressure shot").click();
+  const list = page.app.nodes.find(n => n["aria-label"] === "Rally 15 shots");
+  assert.equal(list.children.length, 5);
+  assert.match(list.children[3].text, /Pressure · Shot 4 · B2 Block/);
+  assert.equal(list.children[3].focused, true);
 });

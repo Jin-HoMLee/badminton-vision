@@ -59,6 +59,11 @@ test('queued bookmark, timing edit and review replacement preserve the question 
   assert.deepEqual(await Promise.all(saves), [true, true, false]);
   const marks = () => BVBookmarks.project(read());
   assert.deepEqual(marks().rows.map(row => row.status), ['current', 'stale', 'current']);
+  assert.ok(await send(note('bookmarks', { items: [] })));
+  assert.equal(await send(note('bookmarks', { items: items.slice(1) }, { remove: true })), false);
+  assert.ok(await send(note('bookmarks', { items }, { remove: true })));
+  assert.equal(marks().rows[1].status, 'stale');
+  assert.equal(marks().rows[1].rally, undefined);
   const stale = note('bookmarks', { items: [] });
   const imported = savedPractice();
   imported.reviewEpochs = { [key]: 'new-import' };
@@ -116,4 +121,20 @@ test('formation, cover, breaks and two pressure links survive unrelated edits, n
   }
   assert.equal(await send(edit(revised, 'relabel')), true);
   assert.equal(BVReviewErrors.select({ ...read(), rallyId: 'serve-462' }).current.stale, true);
+});
+
+// Rally check: a break has its own revision, so checking the match version alone misses this race.
+test('only the first queued decision for a gap commits in either order', async () => {
+  for (const breakFirst of [true, false]) {
+    const { storage, key, read, send, note, edit } = session();
+    const { gap } = BVRallyCheck.inspect(read()).find(check => check.gap);
+    const state = structuredClone(storage.bvState);
+    const start = gap.startMs / 1000 + 1;
+    state.rallyReviewsByVideo[key] = BVRallyLabeler.addInterval(state.rallyReviewsByVideo[key], start, start + 2, { id: 'pending' });
+    const add = { ...edit(state, 'added'), gaps: [{ id: 'pending', gap }] };
+    const mark = note('breaks', gap);
+    assert.deepEqual(await Promise.all((breakFirst ? [mark, add] : [add, mark]).map(send)), [true, false]);
+    assert.equal(read().rallies.some(row => row.id === 'pending'), !breakFirst);
+    assert.equal(read().breaks.length, Number(breakFirst));
+  }
 });

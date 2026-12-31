@@ -159,6 +159,7 @@
     }
     return true;
   }
+  var replacements = new Map(), gapTickets = new Map();
   var matchSnapshots = new Map(), failedMatches = new Map(), pendingWrites = new Map();
   var conversions = new Map();
   // Losing the extension id must not turn a guarded editor into a direct writer.
@@ -173,6 +174,9 @@
       snapshot.sourceProvenanceByVideo, snapshot.rallyEstimateReceiptsByVideo, snapshot.matchFormatsByVideo, snapshot.reviewEpochs].map(function (map) { return map && map[key]; }));
   }
   function updateMatch(key, latest) {
+    var previousEpoch = state.reviewEpochs?.[key] || "";
+    replacements.delete(key);
+    gapTickets.delete(key);
     var saved = window.BVState.stateForVideo(latest, key);
     matchMaps.forEach(function (name) {
       var map = Object.assign({}, state[name]);
@@ -195,7 +199,7 @@
     rallyBase = rallyNotice = importResult = null;
     rallyDocument = loadEditorReview(key);
     evidenceDrafts.clear();
-    if (!rallyDocumentsEqual(previous, rallyDocument)) {
+    if (previousEpoch !== (state.reviewEpochs?.[key] || "") || !rallyDocumentsEqual(previous, rallyDocument)) {
       rallyUndoStack = []; rallyRedoStack = [];
     }
     if (!draft.dirty) {
@@ -208,7 +212,8 @@
   function receiveMatch(key, latest) {
     var notes = latest.reviewNotesByVideo?.[key];
     var notesChanged = JSON.stringify(notes) !== JSON.stringify(state.reviewNotesByVideo?.[key]);
-    if (notesChanged) {
+    if (notesChanged && (!replacements.has(key) || pendingWrites.get(key)?.version === latest.matchVersions?.[key] &&
+        (state.reviewEpochs?.[key] || "") === (latest.reviewEpochs?.[key] || ""))) {
       state.reviewNotesByVideo = Object.assign({}, state.reviewNotesByVideo, { [key]: notes });
       if (key === activeVideoKey && state.labeling) refreshReviewTools();
     }
@@ -243,7 +248,7 @@
   function keepLocalCopy(key) {
     var copies = recoveryCopies.get(key) || [];
     copies.push(JSON.stringify({ videoKey: key, format: manualFormat, draft: draft,
-      heldDrafts: heldDrafts, reviewNotes: state.reviewNotesByVideo?.[key], scores: scoreBook(), scoreForm: scoreForm, evidence: Object.fromEntries(evidenceDrafts), review: rallyDocument,
+      heldDrafts: heldDrafts, scores: scoreBook(), scoreForm: scoreForm, evidence: Object.fromEntries(evidenceDrafts), review: rallyDocument,
       hits: hits(), labels: state.manualLabels, source: state.sourceProvenanceByVideo?.[key] }, null, 2));
     recoveryCopies.set(key, copies);
   }
@@ -306,6 +311,10 @@
     var message = { type: "STORE_MATCH", key: key, state: outgoing };
     if (key && (!prior || data !== prior.data || checks !== prior.checks)) {
       if (prior) message.reviewBase = prior.review;
+      if (replacements.has(key)) message.replacement = replacements.get(key);
+      var tickets = gapTickets.get(key);
+      if (tickets) message.gaps = tickets.filter(ticket =>
+        submittedReview[1]?.intervals.some(row => row.id === ticket.id));
       message.previous = state.matchVersions?.[key] || "";
       message.version = crypto.randomUUID();
       message.checks = JSON.parse(prior ? prior.checks : checks);
@@ -321,6 +330,7 @@
       if (!ok && workerBacked && !job.acknowledged && !checked && !job.external && !extensionContextInvalidated) {
         try {
           chrome.storage.local.get(["bvState"], function (result) {
+            if (result?.bvState && (message.gaps?.length || message.replacement)) job.external = result.bvState;
             if (result?.bvState && (result.bvState.matchVersions?.[key] || "") !== message.previous) receiveMatch(key, result.bvState);
             finish(false, true);
           });
@@ -336,6 +346,16 @@
           if (key === activeVideoKey) strokes = reviewStrokes();
         }
         if (message.version) {
+          if (message.replacement) {
+            var queued = replacements.get(key);
+            if (message.replacement === queued) replacements.delete(key);
+            else if (queued) queued.base = message.replacement.notes?.revision || 0;
+          }
+          if (tickets) {
+            var remaining = (gapTickets.get(key) || []).filter(ticket => !tickets.includes(ticket));
+            if (remaining.length) gapTickets.set(key, remaining);
+            else gapTickets.delete(key);
+          }
           state.matchVersions = Object.assign({}, state.matchVersions, { [key]: message.version });
           matchSnapshots.set(key, { review: submittedReview, hits: submittedHits, data: data, checks: checks });
         }
@@ -2376,7 +2396,9 @@
   function historyEntry(doc, replacement) {
     // Only replacement crosses review identities. Ordinary timing undo must
     // not rewind independent scoring edits made since the timing change.
-    return { document: rallyApi.clone(doc), replacement: replacement, scores: replacement ? scoreBook() : null };
+    return { document: rallyApi.clone(doc), replacement: replacement, scores: replacement ? scoreBook() : null,
+      review: replacement && { epoch: state.reviewEpochs?.[activeVideoKey] || "", notes: state.reviewNotesByVideo?.[activeVideoKey],
+        checks: state.openingsByVideo?.[activeVideoKey] || {} } };
   }
   function recordRallyHistory(previous, next, replacement) {
     if (!previous || !next || (!replacement && rallyDocumentsEqual(previous, next))) return;
@@ -2395,11 +2417,24 @@
         videoUrl: window.location && window.location.href,
         fallbackEndSec: video && video.duration
       });
-      if (options.history !== false) recordRallyHistory(previous, normalized, options.replacement);
-      // Imported reviews may reuse ids and times. Crossing that boundary in
-      // either direction cannot carry a claim about consecutive contacts.
-      if (options.replacement) state.reviewEpochs = Object.assign({}, state.reviewEpochs, { [activeVideoKey]: crypto.randomUUID() });
-      if (options.replacement && state.openingsByVideo) state.openingsByVideo = Object.assign({}, state.openingsByVideo, { [activeVideoKey]: {} });
+      if (options.history !== false) {
+        recordRallyHistory(previous, normalized, options.replacement);
+        if (options.gap) rallyUndoStack.at(-1).gap = options.gap;
+      }
+      if (options.gap && normalized.intervals.some(row => row.id === options.gap.id)) {
+        gapTickets.set(activeVideoKey, [...(gapTickets.get(activeVideoKey) || []), options.gap]);
+      }
+      if (options.replacement) {
+        var notes = state.reviewNotesByVideo?.[activeVideoKey];
+        var restored = options.restore || { epoch: crypto.randomUUID(), checks: {},
+          notes: notes?.bookmarks && { schema: 1, bookmarks: notes.bookmarks } };
+        // Coalesced imports still replace the first saved base, not an intermediate draft.
+        var base = replacements.get(activeVideoKey)?.base ?? notes?.revision ?? 0;
+        replacements.set(activeVideoKey, { base: base, notes: restored.notes || null });
+        state.reviewEpochs = Object.assign({}, state.reviewEpochs, { [activeVideoKey]: restored.epoch });
+        state.reviewNotesByVideo = Object.assign({}, state.reviewNotesByVideo, { [activeVideoKey]: restored.notes });
+        state.openingsByVideo = Object.assign({}, state.openingsByVideo, { [activeVideoKey]: restored.checks });
+      }
       rallyBase = null;
       reconcileScores(normalized, options);
       rallyDocument = normalized;
@@ -2432,8 +2467,9 @@
     }
     from.pop();
     var inverse = historyEntry(rallyDocument, target.replacement);
+    inverse.gap = target.gap;
     to.push(inverse);
-    if (setRallyDocument(target.document, { history: false, replacement: target.replacement, scores: target.scores,
+    if (setRallyDocument(target.document, { history: false, replacement: target.replacement, restore: target.review, gap: target.gap, scores: target.scores,
       retired: target.retired, inverse: inverse, notice: notice })) render();
   }
   function undoRallyEdit() { applyRallyHistory(rallyUndoStack, rallyRedoStack, "Undid the last rally edit."); }
@@ -4398,7 +4434,7 @@
         if (action.type === "addPending") {
           var next = addReviewInterval(action.bounds.startMs / 1000, action.bounds.endMs / 1000);
           var added = next.intervals.find(function (row) { return !rallyIntervalById(row.id); });
-          if (!added || !setRallyDocument(next)) return false;
+          if (!added || !setRallyDocument(next, { gap: { id: added.id, gap: check.gap } })) return false;
           rallySelectedId = added.id;
           detailsOpen = true;
         } else if (action.type === "preview") {
@@ -4414,7 +4450,7 @@
       }
     });
   }
-  var editorTools = window.BVReviewView?.create({ editor: true, ready: toolsReady, open: toolOpen, refresh: refreshReviewTools, check: renderCheck });
+  var editorTools = window.BVReviewView?.create({ editor: true, question: function () { send({ type: "OPEN_SUMMARY", bookmarks: true, rally: rallySelectedId }); }, ready: toolsReady, open: toolOpen, refresh: refreshReviewTools, check: renderCheck });
   function refreshReviewTools() {
     var old = root?.querySelector(".bv-match-tools");
     if (!old) return;

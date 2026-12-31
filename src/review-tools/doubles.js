@@ -84,9 +84,9 @@
       pad.setAttribute("aria-label", `Suggested target for ${name}. ${status.textContent}. Enter to centre, arrows to move, Delete to clear.`);
     }
     function commit(point) {
-      saved = point ? { player, x: point.x, y: point.y } : null;
+      const suggestedTarget = point ? { player, x: point.x, y: point.y } : null;
+      if (edit({ suggestedTarget }) !== false) saved = suggestedTarget;
       show();
-      edit({ suggestedTarget: saved });
     }
     const position = e => courtPoint(pad.getBoundingClientRect(), e.clientX, e.clientY);
     pad.onpointerdown = e => {
@@ -145,6 +145,7 @@
 
     function inspect(group, notify) {
       const row = group.current;
+      detail.setAttribute("data-review-row", "doubles:" + row.rallyId);
       filters.childNodes.forEach((button, i) => button.setAttribute("aria-pressed", String(group === groups[i])));
       const point = picker("Rally", group.rows, row, next => {
         group.current = next;
@@ -168,7 +169,9 @@
         if (ref) {
           const note = annotation(snapshot, row);
           const edit = patch => actions.annotate({ ref, version: snapshot.version, patch });
-          const formation = el("select", { onChange: e => edit({ formation: e.target.value || null }) }, [
+          const formation = el("select", { onChange: e => {
+            if (edit({ formation: e.target.value || null }) === false) e.target.value = note?.formation || "";
+          } }, [
             el("option", { value: "" }, ["Not marked"]),
             ...Object.entries(formations).map(([value, text]) => el("option", { value }, [text]))
           ]);

@@ -4416,7 +4416,8 @@ test("rally previews own one interval and both panels share validation drafts", 
 // A second editor may save while a user is still choosing a shot.
 test("worker notifications refresh clean shots and protect a conflicting draft", async () => {
   const videoKey = "youtube:real-match";
-  const live = await createSession({ useWorker: true, storedState: { videoKey, labeling: true } });
+  const live = await createSession({ useWorker: true, storedState: { videoKey, labeling: true,
+    reviewNotesByVideo: { [videoKey]: { schema: 1, bookmarks: { videoKey, items: [], question: "Cover the net?" } } } } });
   live.flushStorage();
   await live.drain();
   const panel = () => live.overlayRoot().querySelector(".bv-label-panel");
@@ -4435,6 +4436,8 @@ test("worker notifications refresh clean shots and protect a conflicting draft",
   assert.ok(recovery?.parentNode === panel(), "save recovery must stay outside the scrolling editor body");
   buttonWithText(recovery, "Keep a copy and refresh").click();
   const copy = JSON.parse(panel().querySelector("[data-recovery-copy]").value);
+  assert.equal(Object.hasOwn(copy, "reviewNotes"), false);
+  assert.doesNotMatch(JSON.stringify(copy), /Cover the net/);
   assert.equal(copy.draft.shot, "Drive");
   assert.equal(copy.draft.eventId, "contact");
   assert.match(textOf(panel().querySelector(".bv-feed")), /Clear/);
@@ -5199,7 +5202,6 @@ test("saved review lookup protects the editor from overwriting blocked rallies",
   }
 });
 
-// Approved Rally check journey: cancel a stale preview after marking a hit, then undo and redo a pending gap around another save.
 test("review tools keep the saved hit, bookmarks and playback separate from timing history", async () => {
   const state = savedPractice();
   const { live, find, press, key, marks } = await hitEditor(state, state.videoUrl);
@@ -5246,8 +5248,41 @@ test("review tools keep the saved hit, bookmarks and playback separate from timi
   await live.drain();
   assert.equal(current().rallies.length, 38);
   assert.equal(current().annotations.bookmarks.question, "When do I cover the net?");
+  const bookmarks = find(".bv-match-tools").querySelectorAll("details").find(node => textOf(node).includes("Bookmarks"));
+  bookmarks.open = true;
+  bookmarks.dispatchEvent({ type: "toggle" });
+  assert.ok(buttonWithText(bookmarks, "Practice question in Match summary"));
+  assert.equal(bookmarks.querySelector("textarea"), null);
+  assert.doesNotMatch(textOf(bookmarks), /When do I cover/);
   assert.equal(current().annotations.bookmarks.items[0].intervalId, row.id);
   assert.equal(marks()[0].timeMs, 196000);
   assert.equal(live.video.currentTime, 196);
   assert.equal(live.runtimeStarts, 0);
+});
+
+// Import history must distinguish two reviews of the same exchange even when every interval ID repeats.
+test("import undo and redo restore each review’s own break and question", async () => {
+  const state = savedPractice();
+  const { live, find, press, key } = await hitEditor(state, state.videoUrl);
+  const { BVMatchTools: tools, BVRallyCheck: checks } = live.context;
+  const read = () => tools.snapshot(live.storage.bvState, key, "active");
+  const note = (kind, value) => live.worker.send({ type: "REVIEW_NOTE", key, command: { context: tools.context(read()), kind, value } });
+  const { gap } = checks.inspect(read()).find(check => check.gap);
+  assert.ok(await note("breaks", gap));
+  assert.ok(await note("bookmarks", { question: "Who covers the net?" }));
+  press("Import review JSON");
+  const input = live.documentRef.querySelector("[data-bso-rally-import-input]");
+  input.files = [{ name: "review.json", text: () => rallyModel.serialize(state.rallyReviewsByVideo[key]) }];
+  input.dispatchEvent({ type: "change" });
+  await live.drain();
+  assert.notEqual(read().reviewId, gap.reviewId);
+  assert.equal(read().breaks.length, 0);
+  assert.ok(await note("bookmarks", { question: "Who takes the lift?" }));
+  find("[data-bso-rally-undo]").click(); await live.drain();
+  assert.equal(read().reviewId, gap.reviewId);
+  assert.ok(!checks.inspect(read()).some(item => item.gap?.leftId === gap.leftId));
+  assert.equal(read().annotations.bookmarks.question, "Who covers the net?");
+  find("[data-bso-rally-redo]").click(); await live.drain();
+  assert.equal(read().breaks.length, 0);
+  assert.equal(read().annotations.bookmarks.question, "Who takes the lift?");
 });
