@@ -45,6 +45,7 @@ class Element {
 function summary(initial = saved()) {
   const app = new Element("main");
   const files = [];
+  const announcements = [];
   let notify;
   const storage = { bvState: initial, bvRuntimeStatus: { resultKind: "runtime-integration-probe" } };
   const reads = [];
@@ -52,6 +53,9 @@ function summary(initial = saved()) {
     location: { search: `?from=${encodeURIComponent(initial.videoUrl)}` },
     chrome: { storage: { local: { get: (_, callback) => reads.push(callback) }, onChanged: { addListener: fn => { notify = fn; } } } },
     document: {
+      body: { appendChild(node) {
+        Object.defineProperty(node, "textContent", { set(text) { if (text) announcements.push(text); } });
+      } },
       getElementById: () => app,
       createElementNS: (_, tag) => new Element(tag), createTextNode: text => ({ nodeType: 3, text }),
       createElement(tag) {
@@ -68,8 +72,8 @@ function summary(initial = saved()) {
   const respond = () => reads.shift()(storage);
   respond();
   const button = (name = "Rallies CSV") => app.nodes.find(node => node.tag === "button" && node.text === name);
-  return { app, files, storage, respond, button, tools: context.BVMatchTools, errors: context.BVReviewErrors, chrome: context.chrome, model: context.BVSummary.reviewedRallies, analysis: context.BVAnalysis,
-    refresh() { notify({ bvState: {} }, "local"); respond(); } };
+  return { app, files, announcements, storage, respond, button, tools: context.BVMatchTools, errors: context.BVReviewErrors, chrome: context.chrome, model: context.BVSummary.reviewedRallies, analysis: context.BVAnalysis,
+    refresh(key = "bvState") { notify({ [key]: {} }, "local"); respond(); } };
 }
 
 // The reviewed-rallies contract uses ledger evidence as input and independent accepted boundaries as the oracle.
@@ -828,6 +832,97 @@ test("summary rechecks the partner split on score undo and protects a queued not
   assert.deepEqual(page.storage.bvState.manualLabelsByVideo[key], initial.manualLabelsByVideo[key]);
   page.respond();
   assert.doesNotMatch(page.app.text, /Points won on serve/);
+});
+
+// Practice question recovery: a storage redraw isn't a submission or a worker reply.
+for (const update of ["score", "version"]) test(`a ${update} refresh keeps the question editable until an explicit save`, async () => {
+  const state = savedPractice(), key = state.videoKey;
+  const page = summary(state), worker = matchWorker(page.storage);
+  const fold = page.app.nodes.find(n => n.tag === "details" && n.text.includes("Bookmarks"));
+  fold.open = true; fold.toggle();
+  const field = () => page.app.querySelector("textarea");
+  const saved = () => page.storage.bvState.reviewNotesByVideo?.[key]?.bookmarks.question;
+  const question = "Who covers?";
+  const requests = [];
+  page.chrome.runtime = { sendMessage(message, reply) { requests.push({ message, reply }); } };
+  const original = field();
+  original.value = question;
+  original.dispatchEvent(new Event("input"));
+  page.refresh("bvRuntimeStatus");
+  assert.match(page.app.text, /Unsaved practice question/);
+  if (update === "score") {
+    const doc = state.rallyReviewsByVideo[key];
+    state.scoresByVideo[key] = labeler.recordScore(doc, null, doc.intervals[0].id, { game: 1, before: [0, 0], result: "A" });
+  }
+  state.matchVersions = { [key]: "next" };
+  page.refresh();
+  original.change();
+  assert.equal(requests.length, 0);
+  assert.equal(field().value, question);
+  assert.match(page.app.text, /Unsaved practice question/);
+  assert.doesNotMatch(page.app.text, /Retry note|not saved|Finish the current save/);
+  assert.equal(saved(), undefined);
+  assert.deepEqual(page.announcements, ["Unsaved practice question"]);
+  page.button("Save question").click();
+  page.refresh();
+  assert.equal(requests.length, 1);
+  assert.match(page.app.text, /Saving…/);
+  assert.doesNotMatch(page.app.text, /not saved|Retry note/);
+  worker.failNext();
+  requests[0].reply(await worker.send(requests[0].message)); page.respond();
+  page.refresh();
+  assert.equal(requests.length, 1);
+  assert.equal(field().value, question);
+  assert.equal(saved(), undefined);
+  assert.match(page.app.text, /Practice question not saved/);
+  page.button("Retry note").click();
+  assert.equal(requests.length, 2);
+  const ok = await worker.send(requests[1].message);
+  page.refresh();
+  assert.equal(saved(), question);
+  assert.match(page.app.text, /Saving…/);
+  requests[1].reply(ok); page.respond();
+  assert.equal(field().value, question);
+  assert.match(page.app.text, /Practice question saved/);
+  assert.doesNotMatch(page.app.text, /Unsaved practice question|Retry note/);
+  assert.deepEqual(page.announcements.slice(1), ["Saving…", "Practice question not saved.", "Saving…", "Practice question saved."]);
+});
+
+// A late rejection cannot offer a retry over a newer question or save a separate failed bookmark.
+test("question recovery follows the saved text while bookmark retry stays independent", async () => {
+  const state = savedPractice(), key = state.videoKey;
+  const page = summary(state), worker = matchWorker(page.storage);
+  const fold = page.app.nodes.find(n => n.tag === "details" && n.text.includes("Bookmarks"));
+  fold.open = true; fold.toggle();
+  let request;
+  page.chrome.runtime = { sendMessage(message, reply) { request = { message, reply }; } };
+  const field = () => page.app.querySelector("textarea");
+  const type = text => { field().value = text; field().dispatchEvent(new Event("input")); };
+  const reject = async () => {
+    worker.failNext();
+    request.reply(await worker.send(request.message)); page.respond();
+  };
+  page.button("Bookmark").click(); await reject();
+  type("Who takes the lift?"); field().change(); await reject();
+  assert.ok(page.button("Retry note"));
+  assert.ok(page.button("Retry other edit"));
+  page.button("Retry other edit").click();
+  request.reply(await worker.send(request.message)); page.respond();
+  const notes = page.storage.bvState.reviewNotesByVideo[key];
+  assert.equal(notes.bookmarks.items.length, 1);
+  assert.equal(notes.bookmarks.question, "");
+  page.button("Retry note").click();
+  notes.bookmarks.question = "Who covers the net?";
+  notes.revision++;
+  page.refresh();
+  assert.match(page.app.text, /Saving…/);
+  request.reply(await worker.send(request.message)); page.respond();
+  assert.equal(field().value, "Who takes the lift?");
+  assert.equal(page.button("Retry note"), undefined);
+  assert.equal(page.button("Undo"), undefined);
+  page.button("Use saved question").click(); page.respond();
+  assert.equal(field().value, "Who covers the net?");
+  assert.equal(page.storage.bvState.reviewNotesByVideo[key].bookmarks.question, "Who covers the net?");
 });
 
 // Private question edits must keep the original saved base across summary refreshes.
