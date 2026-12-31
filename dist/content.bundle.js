@@ -9238,6 +9238,7 @@
     function shotIcon(name, opts) {
       opts = opts || {};
       var style = opts.style || shotStyle;
+      if (String(name).startsWith("Serve (")) name = "Serve";
       var key = String(name).replace(/ serve$/, "");
       var typed = Object.hasOwn(serveMarks, key);
       if (!typed && !Object.hasOwn(compactShots, key)) return icon("help", 17);
@@ -9268,11 +9269,12 @@
     }
 
     function shotName(label, type) {
-      return label === "Serve" && Object.hasOwn(serveMarks, type) ? type + " serve" : label || "Unlabelled";
+      if (label !== "Serve" || !type) return label || "Unlabelled";
+      return Object.hasOwn(serveMarks, type) ? type + " serve" : "Serve (" + type + ")";
     }
 
     function playerCode(player) {
-      return el("strong", { "data-review-side": /^[AB][12]?$/.test(player) ? player[0] : null }, [player || "Unknown"]);
+      return el("strong", { "data-review-side": /^(?:Player )?([AB])[12]?$/i.exec(player)?.[1].toUpperCase() }, [player || "Unknown"]);
     }
 
     function reviewState(text, tone) {
@@ -9820,7 +9822,7 @@
           }
           views.push(el('details', {}, [el('summary', {}, [`All exclusions (${excluded.length}): `,
             [...counts].map(([reason, n]) => `${reason} (${n})`).join(', ')]),
-            ...excluded.map(row => el('div', { className: 'bo-row' }, [el('strong', {}, [title(row)]), reviewState(row.reason, 'pending'), controls(row, actions)]))]));
+            ...excluded.map(row => el('div', { className: 'bo-row' }, [el('strong', {}, [title(row)]), reviewState(row.reason, ['Let', 'Removed rally'].includes(row.reason) ? 'neutral' : 'pending'), controls(row, actions)]))]));
         }
         output.replaceChildren(...views);
       }
@@ -10748,12 +10750,18 @@
 
     function create(host) {
       let local = {};
+      // Both hosts replace the review subtree on storage notifications, sometimes before the reply.
+      const announcer = el('div', { className: 'bv-sr-only', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' });
+      function announce(text) { announcer.textContent = text; }
       function rememberFocus(panel, page) {
         const selector = 'button,select,textarea,summary';
         function identity(node) {
           const row = node.closest('[data-review-row]');
-          const action = node.getAttribute('data-focus-action') || (node.closest('.bv-bookmark-toggle') ? 'toggle' : node.classList.contains('bv-doubles-pad') ? 'target' :
-            node.getAttribute('aria-label') || (node.tagName === 'TEXTAREA' ? 'question' : node.closest('label')?.firstChild?.textContent || node.textContent));
+          let action = node.getAttribute('data-focus-action') || node.getAttribute('aria-label');
+          if (node.closest('.bv-bookmark-toggle')) action = 'toggle';
+          else if (node.classList.contains('bv-doubles-pad')) action = 'target';
+          else if (node.tagName === 'TEXTAREA') action = 'question';
+          else if (!action) action = node.closest('label')?.firstChild?.textContent || node.textContent;
           return [node.tagName, row?.getAttribute('data-review-row'), action];
         }
         panel.addEventListener('focusin', e => { page.focus = identity(e.target); });
@@ -10767,10 +10775,12 @@
           const [tag, row, action] = page.focus;
           if (matches.length === 1 && !matches[0].disabled) matches[0].focus({ preventScroll: true });
           else if (tag === 'BUTTON') {
-            if (row?.startsWith('error:')) panel.querySelector('[aria-label="Review a miss"]')?.focus();
-            else if (action === 'Retry question' && page.open.Bookmarks) panel.querySelector('textarea')?.focus();
-            else if (action === 'Undo break') panel.querySelector('summary')?.focus();
-            else if (page.open.Bookmarks && (row?.startsWith('bookmark:') || ['Undo', 'Clear bookmarks'].includes(action) || action.startsWith('Bookmark —'))) fallback?.focus();
+            if (row?.startsWith('error:') || action === 'retry:errors') panel.querySelector('[aria-label="Review a miss"]')?.focus();
+            else if (['Retry question', 'Use saved question'].includes(action)) panel.querySelector('textarea')?.focus();
+            else if (['Undo break', 'Mark break', 'retry:breaks'].includes(action)) panel.querySelector('summary')?.focus();
+            else if (['Clear target', 'retry:doubles'].includes(action)) panel.querySelector('.bv-doubles-pad')?.focus();
+            else if (action === 'retry:formation') panel.querySelector('[aria-label="Formation you saw at shot three"]')?.focus();
+            else if (page.open.Bookmarks && (row?.startsWith('bookmark:') || ['Undo', 'Clear bookmarks', 'retry:bookmarks'].includes(action) || action.startsWith('Bookmark —'))) fallback?.focus();
           }
         });
       }
@@ -10790,15 +10800,16 @@
           panel.setAttribute('aria-busy', String(value));
         }
         busy(!!page.busy);
-        const status = el('div', { role: 'status', 'aria-atomic': 'true' });
+        const status = el('div');
         function notice(text, tone = 'pending') {
           page.notice = text;
           page.tone = tone;
           status.replaceChildren(...(text ? [reviewState(text, tone)] : []));
+          if (panel.isConnected && !panel.inert && local === page) announce(text);
           return false;
         }
         if (page.notice) {
-          notice(page.notice, page.tone);
+          status.replaceChildren(reviewState(page.notice, page.tone));
           if (page.tone === 'approved') page.notice = '';
         }
         function questionConflict() {
@@ -10815,10 +10826,10 @@
             kind === 'errors' ? old.errors?.[id] || null : value;
           page.busy = true;
           busy(true);
+          announce('');
           const questionOnly = kind === 'bookmarks' && !undo && value.question !== undefined;
-          if (questionOnly) {
-            status.textContent = 'Saving…';
-          } else notice('Saving…');
+          if (questionOnly) status.textContent = 'Saving…';
+          else notice('Saving…');
           function finish(ok) {
             page.busy = false;
             if (!ok && questionOnly) {
@@ -10837,6 +10848,7 @@
             }
             if (local === page) {
               busy(false);
+              announce(!ok && questionOnly ? 'Practice question not saved.' : page.notice);
               host.refresh();
             }
           }
@@ -10881,15 +10893,26 @@
         }
         const actions = { openEditor: r => open(r), goToServe: r => open(r, true) };
         const questionFeedback = el('div');
+        const draftStatus = el('div', { role: 'status' });
         function clearQuestion() {
           delete page.draft;
           questionFeedback.replaceChildren();
+          draftStatus.replaceChildren();
         }
         const marks = {
           question: host.question,
           draft(text, saved) {
+            if (page.tone === 'approved') {
+              announce('');
+              status.replaceChildren();
+              page.tone = null;
+              page.notice = '';
+            }
             if (text === saved) clearQuestion();
-            else page.draft = { text, base: page.draft?.base ?? saved };
+            else {
+              if (!page.draft) draftStatus.replaceChildren(reviewState('Unsaved practice question', 'pending'));
+              page.draft = { text, base: page.draft?.base ?? saved };
+            }
           },
           restore(field, count, saved) {
             if (!page.draft) return;
@@ -10955,9 +10978,10 @@
           if (current) show(current.id);
           const view = root.BVBookmarks.render({ ...match, canUndoBookmarks: canUndo('bookmarks') }, marks);
           view.id = 'bookmarks';
+          if (!host.editor) view.appendChild(draftStatus);
           if (page.draft) view.appendChild(questionFeedback);
           if (page.draft && !questionConflict()) {
-            questionFeedback.appendChild(el('p', { role: 'status' }, reviewState('Practice question not saved.', 'failed')));
+            questionFeedback.appendChild(el('p', {}, reviewState('Practice question not saved.', 'failed')));
             const retry = button('Retry note', { icon: 'redo', onClick() {
               return page.draft && save('bookmarks', { question: page.draft.text });
             } });
@@ -10981,7 +11005,7 @@
               setError: (key, value) => save('errors', value, id, key), undoError: () => undo('errors'),
               selectRally: key => { show(key.rallyId); picker.focus(); }, selectShot: (_, eventId) => {
                 const rows = rally.shots.map((s, i) => el('li', { tabindex: '-1', 'aria-current': s.eventId === eventId },
-                  `${s.eventId === eventId ? 'Pressure · ' : ''}Shot ${i + 1} · ${s.hitter || 'Unknown'} ${s.label} · ${root.BVRallyLabeler.formatSeconds(s.timeMs / 1000)}`));
+                  [`${s.eventId === eventId ? 'Pressure · ' : ''}Shot ${i + 1} · `, root.BVUI.playerCode(s.hitter), ` ${s.label} · ${root.BVRallyLabeler.formatSeconds(s.timeMs / 1000)}`]));
                 shot.replaceChildren(...rows);
                 rows[rally.shots.findIndex(s => s.eventId === eventId)]?.focus();
               }
@@ -10999,15 +11023,17 @@
             panel.appendChild(el('p', {}, point ? `Unsaved target for ${point.player}: ${Math.round(point.x * 100)}% from left, ${Math.round(point.y * 100)}% from net` :
               'formation' in patch ? `Unsaved formation: ${patch.formation || 'Not marked'}` : 'Target removal not saved.'));
           }
-          panel.appendChild(button(page.draft ? 'Retry other edit' : 'Retry note', { icon: 'redo', onClick() {
+          const retry = button(page.draft ? 'Retry other edit' : 'Retry note', { icon: 'redo', onClick() {
             return save(failed.kind, failed.value, failed.id, failed.key, failed.remove);
-          } }));
+          } });
+          retry.setAttribute('data-focus-action', 'retry:' + (patch && 'formation' in patch ? 'formation' : failed.kind));
+          panel.appendChild(retry);
         }
         panel.appendChild(comparison);
         rememberFocus(panel, page);
         return panel;
       }
-      return { mount };
+      return { mount, announcer, announce };
     }
     root.BVReviewView = { create };
   })(globalThis);
@@ -16633,6 +16659,7 @@
       singleton.host = host;
       host.style.position = "fixed"; host.style.zIndex = "2147483640"; host.style.pointerEvents = "none";
       shadow = host.attachShadow({ mode: "open" });
+      if (editorTools) shadow.appendChild(editorTools.announcer);
       overlayCanvas = document.createElement("canvas");
       overlayCanvas.className = "bv-overlay-canvas";
       overlayCanvas.setAttribute("aria-hidden", "true");

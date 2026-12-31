@@ -414,8 +414,7 @@ button:focus-visible, [tabindex]:focus-visible { outline: none; box-shadow: var(
 .bv-reviewed [aria-expanded="true"] svg { transform: rotate(180deg); }
 .bv-saved-labels { list-style: none; margin: var(--sp-2) 0; padding: var(--sp-3); background: var(--ink-900); font: var(--type-body-sm); overflow-wrap: anywhere; }
 .bv-saved-labels li { display: grid; grid-template-columns: minmax(110px, 30%) 1fr auto; gap: var(--sp-1) var(--sp-4); margin: var(--sp-3) 0; padding-left: var(--sp-3); border-left: 3px solid var(--text-faint); }
-.bv-saved-labels [data-player="Player A"] { border-color: var(--player-a); }
-.bv-saved-labels [data-player="Player B"] { border-color: var(--player-b); }
+.bv-saved-labels [data-review-side] { justify-self: start; align-self: start; }
 .bv-saved-labels strong { color: var(--text-primary); }
 .bv-saved-time { font: var(--type-mono); color: var(--text-muted); }
 .bv-saved-labels small { grid-column: 1 / -1; color: var(--text-muted); font: var(--type-ui-sm); }
@@ -1080,7 +1079,13 @@ button:focus-visible, [tabindex]:focus-visible { outline: none; box-shadow: var(
 }
 .bv-product [data-review-side=B] { color: var(--bv-side-a); background: var(--bv-side-b); }
 .bv-match-tools { container: review / inline-size; gap: var(--bv-gap); margin-block: 12px; }
-.bv-match-tools.bv-product { background: transparent; }
+.bv-match-tools.bv-product {
+  --bv-size: max(13px, .8125rem);
+  --bv-meta: max(12px, .75rem);
+  --bv-control: 500 var(--bv-size)/1.25 var(--font-sans);
+  --bv-body: 400 var(--bv-size)/1.45 var(--font-sans);
+  background: transparent;
+}
 .bv-match-tools summary { min-height: var(--bv-row); cursor: pointer; font: var(--bv-control); color: var(--text-primary); padding-block: 6px; }
 .bv-match-tools summary::marker { color: var(--bv-secondary); }
 .bv-match-tools summary svg, .bv-openings li svg { vertical-align: middle; margin-right: 4px; }

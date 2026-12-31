@@ -83,6 +83,7 @@
       return model;
     }
     if (review.status === "invalid") {
+      model.tone = "failed";
       model.reason = "Check the saved review in Rally boundary review.";
       return model;
     }
@@ -104,7 +105,10 @@
       if (missingEvidence) blockers.push("Supply missing review evidence.");
     }
     model.reason = blockers.join(" ");
-    if (status.overlaps.length || status.contradictions.length) return model;
+    if (status.overlaps.length || status.contradictions.length) {
+      model.tone = "failed";
+      return model;
+    }
     var total = 0;
     var longest = 0;
     doc.intervals.forEach(function (item) {
@@ -124,6 +128,7 @@
     if (status.complete && !model.rows.length) model.reason = "No rallies retained. This does not mean there was no play.";
     // CSV quoting preserves delimiters but cannot force spreadsheet readers to treat IDs as text.
     if (model.rows.some(function (row) { return /^[\s\p{Cc}\p{Cf}]*[=+@-]/u.test(row.rally_id.normalize("NFKC")); })) {
+      model.tone = "failed";
       model.reason = "A rally ID looks like a spreadsheet formula. Use a safe ID before exporting Reviewed rows.";
     }
     return model;
@@ -256,7 +261,7 @@
       if (!player || /^(unknown|n\/a)$/i.test(player)) player = "Player unknown";
       if (/^[AB]$/.test(player)) player = "Player " + player;
       return ui.el("li", { "data-player": player }, [
-        ui.el("span", {}, [player]), ui.el("span", {}, [cue(record.label, false, record.original?.serveType), record.label === "Serve" ? ui.el("small", { style: { display: "block" } }, [record.original?.servePlacement]) : null]),
+        ui.playerCode(player), ui.el("span", {}, [cue(record.label, false, record.original?.serveType), record.label === "Serve" ? ui.el("small", { style: { display: "block" } }, [record.original?.servePlacement]) : null]),
         ui.el("span", { className: "bv-saved-time" }, [clock]), item.reason ? ui.el("small", {}, [item.reason]) : null
       ]);
     }));
@@ -300,6 +305,7 @@
     function confirm() {
       var action = patternControls.get("confirmation");
       if (action.getAttribute("aria-busy") === "true") return;
+      reviewTools.announce("");
       action.setAttribute("aria-busy", "true");
       action.setAttribute("aria-disabled", "true");
       chrome.runtime.sendMessage({ type: "CHECK_OPENING", key: openingKey, rally: id, version: version,
@@ -307,6 +313,7 @@
         action.setAttribute("aria-busy", "false");
         action.setAttribute("aria-disabled", "false");
         checkNotice = chrome.runtime.lastError || !ok ? "Opening check not saved. Check the latest labels and try again." : "";
+        reviewTools.announce(checkNotice || (current.confirmed ? "Confirmation removed." : "Opening confirmed."));
         reviewSnapshot = null; readStorage();
       });
     }
@@ -327,7 +334,7 @@
         return ui.el("li", {}, [["Serve", "Return", "Third shot"][index] + " · ", ui.playerCode(shot.player), " ", cue(shot.shot, false, shot.type),
           " " + [shot.placement, time(shot.start), item.until != null ? "– " + time(item.until) : ""].filter(Boolean).join(" ")]);
       })),
-      ui.el("p", { id: "opening-verdict", role: "status" }, [ui.reviewState(verdict, checkNotice ? "failed" : current.confirmed ? "approved" : "pending")]),
+      ui.el("p", { id: "opening-verdict" }, [ui.reviewState(verdict, checkNotice ? "failed" : current.confirmed ? "approved" : "pending")]),
       current.signature ? control("confirmation", current.confirmed ? "Undo confirmation" : "Confirm first 3 shots", { variant: current.confirmed ? "secondary" : "primary", icon: current.confirmed ? "undo" : "check", size: "sm", onClick: confirm }) : null,
       control("edit-opening", "Edit labels", { icon: "pencil", size: "sm", onClick: edit })
     ]);
@@ -367,7 +374,7 @@
       if (gameScope !== undefined) model = gameReview(model, scores);
     }
     if (model.reason) details.push(ui.el("p", { role: "status" }, [
-      ui.reviewState((model.pending ? model.pending + " pending · " : "") + model.reason, "pending")
+      ui.reviewState((model.pending ? model.pending + " pending · " : "") + model.reason, model.tone || (model.pending ? "pending" : "neutral"))
     ]));
     if (model.totals) {
       details.push(ui.el("p", {}, [model.complete ? "Only saved, reviewed rallies count, not all play in the editor range." + (records.length ? " Saved labels may cover only some shots." : "") : "Provisional totals · Only checked and retained rallies so far."]));
@@ -438,6 +445,7 @@
     }
   });
 
+  document.body?.appendChild(reviewTools.announcer);
   function copyTimestamp(rally) {
     var text = formatTime(rally.startSec);
     notice = "Timestamp " + text + " ready. Playback was not changed.";
@@ -554,13 +562,12 @@
     var version = revision;
     var picker = null;
     if (review && (offer.hasRankings || source === "ranked")) {
-      picker = ui.segmented([{ value: "reviewed", label: "Reviewed" }, { value: "ranked", label: fixtureRuntime() ? "Ranked (demo)" : "Ranked" }], source, function (next) {
+      picker = ui.choiceGroup("Rallies CSV source", [{ value: "reviewed", label: "Reviewed" }, { value: "ranked", label: fixtureRuntime() ? "Ranked (demo)" : "Ranked" }], source, function (next) {
         if (version !== revision || next === source) return;
         source = next;
         revision++;
         render();
       });
-      picker.setAttribute("aria-label", "Rallies CSV source");
     }
     var button = ui.button("Rallies CSV", { icon: "download", disabled: !offer.rows.length, onClick: function () {
       if (version !== revision || !offer.rows.length) return;
@@ -580,6 +587,10 @@
   function render() {
     var manualSummary = manualDatasetSummary();
     var focusKey, patternFocus;
+    var activeChoice = document.activeElement?.closest?.('[role="radiogroup"]')?.getAttribute("aria-label");
+    function restoreChoice() {
+      if (activeChoice) app.querySelector('[role="radiogroup"][aria-label="' + activeChoice + '"] [aria-checked="true"]')?.focus({ preventScroll: true });
+    }
     patternControls.forEach(function (button, key) { if (button === document.activeElement) patternFocus = key; });
     if (!review || !review.rows.length) { selectedSide = selectedReturn = ""; patternPage = 0; }
     disclosures.forEach(function (entry, key) { if (entry.button === document.activeElement) focusKey = key; });
@@ -616,7 +627,7 @@
     var visibleLandings = diagnostic ? data.landings.filter(function (point) { return filter === "all" || point.side === (filter === "player a" ? "a" : "b"); }) : [];
     var located = visibleLandings.filter(function (point) { return point.call !== "UNKNOWN"; }).length;
     var visibleCount = function (predicate) { return visibleLandings.filter(predicate).length; };
-    var map = ui.el("div", { className: "bv-map-layout" }, [ui.el("div", {}, [ui.courtDiagram({ renderWidth: 190, labels: true, landings: visibleLandings, colorBy: mapMode, ariaLabel: "Court landing map" })]), ui.el("div", { className: "bv-map-copy" }, [ui.segmented([{ value: "call", label: "By line call" }, { value: "player", label: "By player" }, { value: "pro", label: "Compare to pro", disabled: true }], mapMode, function (value) { mapMode = value; render(); }), ui.el("p", {}, [diagnostic ? "One dot per shot: the point on the court where the shuttle came down, for every rally in this match. Dots are projected through the court seed onto the canonical 13.40 × 6.10 m court, so they are comparable across camera angles and across videos." : "No accepted landing evidence is available from the local runtime. The bounded shuttle candidate is not a line call or landing claim."]), mapMode === "player" ? ui.legend([{ color: "var(--player-a)", label: "Player A hit it", value: visibleCount(function (point) { return point.side === "a"; }) }, { color: "var(--player-b)", label: "Player B hit it", value: visibleCount(function (point) { return point.side === "b"; }) }]) : ui.legend([{ color: "var(--signal-in)", label: "Landed in", value: visibleCount(function (point) { return point.call === "IN"; }) }, { color: "var(--signal-out)", label: "Landed out", value: visibleCount(function (point) { return point.call === "OUT"; }) }, { color: "var(--signal-unknown)", label: "Not located", value: visibleCount(function (point) { return point.call === "UNKNOWN"; }), dashed: true }]), ui.el("p", { className: "bv-disclaimer" }, [diagnostic ? "A 40 mm line belongs to the area it bounds (BWF Law 1.3), so a shuttle touching the line reads IN. Shots the shuttle tracker could not locate stay dashed and are excluded from the counts above." : "A 40 mm line belongs to the area it bounds (BWF Law 1.3), but this runtime has no accepted landing or line-call evidence."])])]);
+    var map = ui.el("div", { className: "bv-map-layout" }, [ui.el("div", {}, [ui.courtDiagram({ renderWidth: 190, labels: true, landings: visibleLandings, colorBy: mapMode, ariaLabel: "Court landing map" })]), ui.el("div", { className: "bv-map-copy" }, [ui.choiceGroup("Landing map mode", [{ value: "call", label: "By line call" }, { value: "player", label: "By player" }, { value: "pro", label: "Compare to pro", disabled: true }], mapMode, function (value) { mapMode = value; render(); }), ui.el("p", {}, [diagnostic ? "One dot per shot: the point on the court where the shuttle came down, for every rally in this match. Dots are projected through the court seed onto the canonical 13.40 × 6.10 m court, so they are comparable across camera angles and across videos." : "No accepted landing evidence is available from the local runtime. The bounded shuttle candidate is not a line call or landing claim."]), mapMode === "player" ? ui.legend([{ color: "var(--player-a)", label: "Player A hit it", value: visibleCount(function (point) { return point.side === "a"; }) }, { color: "var(--player-b)", label: "Player B hit it", value: visibleCount(function (point) { return point.side === "b"; }) }]) : ui.legend([{ color: "var(--signal-in)", label: "Landed in", value: visibleCount(function (point) { return point.call === "IN"; }) }, { color: "var(--signal-out)", label: "Landed out", value: visibleCount(function (point) { return point.call === "OUT"; }) }, { color: "var(--signal-unknown)", label: "Not located", value: visibleCount(function (point) { return point.call === "UNKNOWN"; }), dashed: true }]), ui.el("p", { className: "bv-disclaimer" }, [diagnostic ? "A 40 mm line belongs to the area it bounds (BWF Law 1.3), so a shuttle touching the line reads IN. Shots the shuttle tracker could not locate stay dashed and are excluded from the counts above." : "A 40 mm line belongs to the area it bounds (BWF Law 1.3), but this runtime has no accepted landing or line-call evidence."])])]);
     var landingMap = block("Fixture/demo landing probe (not manual statistics)", located + " of " + visibleLandings.length + " shots located · " + (visibleLandings.length - located) + " unknown", map);
     var before = [header, runtimeNotice, manualDatasetBlock(manualSummary)];
     var after = [overview, mixes, topRallies, landingMap];
@@ -629,6 +640,7 @@
       before.concat(after).forEach(function (node, i) {
         summaryRoot.replaceChild(node, summaryRoot.children[i < before.length ? i : i + 1]);
       });
+      restoreChoice();
       return;
     }
     patternControls.clear(); linkedRows.clear();
@@ -636,6 +648,7 @@
     disclosures.clear();
     summaryRoot = ui.el("div", { className: "bv-summary-inner" }, before.concat(reviewedBlock(review, manualSummary.records), after));
     app.replaceChildren(summaryRoot);
+    restoreChoice();
     syncDisclosures();
     if (patternFocus) {
       var target = patternControls.get(patternFocus);

@@ -146,6 +146,7 @@
   function shotIcon(name, opts) {
     opts = opts || {};
     var style = opts.style || shotStyle;
+    if (String(name).startsWith("Serve (")) name = "Serve";
     var key = String(name).replace(/ serve$/, "");
     var typed = Object.hasOwn(serveMarks, key);
     if (!typed && !Object.hasOwn(compactShots, key)) return icon("help", 17);
@@ -176,11 +177,12 @@
   }
 
   function shotName(label, type) {
-    return label === "Serve" && Object.hasOwn(serveMarks, type) ? type + " serve" : label || "Unlabelled";
+    if (label !== "Serve" || !type) return label || "Unlabelled";
+    return Object.hasOwn(serveMarks, type) ? type + " serve" : "Serve (" + type + ")";
   }
 
   function playerCode(player) {
-    return el("strong", { "data-review-side": /^[AB][12]?$/.test(player) ? player[0] : null }, [player || "Unknown"]);
+    return el("strong", { "data-review-side": /^(?:Player )?([AB])[12]?$/i.exec(player)?.[1].toUpperCase() }, [player || "Unknown"]);
   }
 
   function reviewState(text, tone) {

@@ -184,7 +184,7 @@
         }
         views.push(el('details', {}, [el('summary', {}, [`All exclusions (${excluded.length}): `,
           [...counts].map(([reason, n]) => `${reason} (${n})`).join(', ')]),
-          ...excluded.map(row => el('div', { className: 'bo-row' }, [el('strong', {}, [title(row)]), reviewState(row.reason, 'pending'), controls(row, actions)]))]));
+          ...excluded.map(row => el('div', { className: 'bo-row' }, [el('strong', {}, [title(row)]), reviewState(row.reason, ['Let', 'Removed rally'].includes(row.reason) ? 'neutral' : 'pending'), controls(row, actions)]))]));
       }
       output.replaceChildren(...views);
     }

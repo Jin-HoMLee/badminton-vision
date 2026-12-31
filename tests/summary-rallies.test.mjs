@@ -921,6 +921,13 @@ test("an unsaved question keeps its own retry after a bookmark succeeds", async 
   assert.equal(saved().question, question);
   assert.equal(saved().items.length, 1);
   assert.doesNotMatch(page.app.text, /Practice question not saved/);
+  const edited = page.app.querySelector("textarea");
+  assert.match(page.app.text, /Practice question saved/);
+  edited.value = "When should I move back?";
+  edited.dispatchEvent(new Event("input"));
+  assert.doesNotMatch(page.app.text, /Practice question saved/);
+  assert.match(page.app.text, /Unsaved practice question/);
+  assert.equal(saved().question, question);
 });
 
 // A clean question emits no change event on blur, so the input event must retire its own recovery controls.
@@ -964,4 +971,21 @@ test("added rallies show a number and time while CSV keeps the saved identity", 
   assert.match(page.open(3), /Ends after Rally 2/);
   assert.ok(!page.app.text.includes(id));
   assert.ok((await page.csv("Rallies")).includes(`${id},1184.000,1191.000,`));
+});
+
+// Approved summary design: preserve the recorded type even when it needs a correction.
+test("an unfamiliar imported serve stays readable without borrowing a typed shuttle", () => {
+  const { state, labels } = comparison();
+  labels.find(row => row.eventId === "serve-a").serveType = "Wide";
+  const page = manualPage(state);
+  const picker = page.app.nodes.find(node => node["aria-label"] === "Check rally");
+  picker.change({ target: { value: picker.children[1].value } });
+  const opening = page.app.nodes.find(node => node.className === "bv-opening-check");
+  assert.match(opening.text, /Wide/);
+  assert.match(opening.text, /Check the serve details/);
+  assert.ok(opening.querySelector("li").nodes.some(node => node["data-bso-icon"] === "Serve"));
+  assert.ok(!opening.nodes.some(node => node["data-serve"]));
+  assert.match(page.open(1), /Wide/);
+  const list = page.app.nodes.find(node => node.className === "bv-saved-labels" && node.text.includes("Wide"));
+  assert.deepEqual(list.nodes.filter(node => node["data-review-side"]).map(node => node["data-review-side"]), ["A", "B", "A"]);
 });
