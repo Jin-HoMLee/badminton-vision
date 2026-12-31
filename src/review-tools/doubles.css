@@ -2,17 +2,11 @@
 .bv-doubles summary { cursor: pointer; font-weight: 600; }
 .bv-doubles svg { vertical-align: middle; }
 .bv-doubles .bv-doubles-filters, .bv-doubles .bv-doubles-pair, .bv-doubles .bv-doubles-target {
-  display: flex; flex-wrap: wrap; align-items: end; gap: 8px;
+  display: flex; flex-wrap: wrap; align-items: end; gap: var(--bv-gap);
 }
 .bv-doubles .bv-doubles-filters { margin: 16px 0; }
-.bv-doubles .bv-button { white-space: normal; height: auto; min-height: 36px; }
-.bv-doubles .bv-button[aria-pressed="true"] { border-color: var(--lime-500); color: var(--lime-500); }
 .bv-doubles .bv-doubles-detail, .bv-doubles label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .bv-doubles label { gap: 5px; flex: 1 1 175px; min-width: 0; color: var(--text-muted); }
-.bv-doubles select {
-  width: 100%; min-height: 36px; font: inherit; color: var(--text-primary); background: var(--surface-raised);
-  border: 1px solid var(--border-subtle); border-radius: 6px; padding: 6px;
-}
 .bv-doubles .bv-doubles-target { align-items: center; gap: 16px; margin-top: 6px; }
 .bv-doubles .bv-doubles-target > div { flex: 1 1 165px; }
 .bv-doubles .bv-doubles-target p { color: var(--text-muted); margin: 8px 0; }
@@ -26,4 +20,3 @@
   position: absolute; transform: translate(-50%, -50%); width: 18px; height: 18px;
   border: 3px dashed var(--lime-500); border-radius: 50%; background: var(--surface-raised); pointer-events: none;
 }
-.bv-doubles :focus-visible { outline: 2px solid var(--lime-500); outline-offset: 3px; }

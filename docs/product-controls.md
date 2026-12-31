@@ -4,7 +4,7 @@ Run `npm run build`, then open [the gallery](gallery.html) directly from disk. I
 
 ## Using the controls
 
-Keep the design export as provenance. Add product roles to `:root, :host` in `src/styles.css` and put `.bv-product` on the adopting surface. The popup is the first consumer. Other surfaces keep their existing controls until migrated and checked. Use the same stylesheet inside the shadow root; do not rely on the page’s document styles crossing that boundary.
+Keep the design export as provenance. Add product roles to `:root, :host` in `src/styles.css` and put `.bv-product` on the adopting surface. The popup, Match summary and the review controls inside Match editor use this layer. Review tools in the editor inherit their panel background; the parent owns video overlap. Use the same stylesheet inside the shadow root; do not rely on the page’s document styles crossing that boundary.
 
 | Control | States to keep visible | Use |
 | --- | --- | --- |
@@ -25,3 +25,18 @@ Use solid `--bv-panel` in the popup, summary, ordinary watch mode and off video.
 2. Rebuild. Compare 320 and 360 px, 420 and 640 px, a laptop, 200% text and 400% zoom. Check long names, both disclosures, model errors, help, retry and disabled controls. Keep 13 px default text, 12 px metadata, 8 px padding, 6 px gaps, growing rows, 30 px desktop actions and 44 px coarse targets.
 3. Check Tab and Shift+Tab, Enter, Space, arrows, Escape, focus after updates, screen-reader names and states, forced colours and reduced motion. Keep 4.5:1 for text and 3:1 for meaningful graphics, edges and focus. Recheck hover, selection and bright video samples before adopting translucent panels.
 4. Run `npm run check` (includes onboarding, panel layout, overlay UI and package inventory), `node scripts/validate-extension.js` and `npm run pack`. Inspect the archive for local-only UI assets and no gallery. Follow [the release smoke procedure](e2e-smoke.md) before release.
+
+## Match review
+
+Keep First 3 shots in Match summary. `shotName(label, type)` takes the saved serve type, not a guess from the rally. Use `shotIcon` with that name, `playerCode` for the hitter and the separate Attack, Defence and Neutral key for patterns. A white A or outlined black B identifies a side, never a result. The existing map and chart legends have their own colours. `reviewState(text, tone)` pairs a visible label with an icon; put it in a status region for feedback that changes.
+
+| View | States and interaction |
+| --- | --- |
+| First 3 shots and Points won on serve | Missing contacts, pending hits and unconfirmed openings stay distinct from approved timing. Correct a contact, then confirm again. Filters keep their names. Only Go to serve requests a seek. |
+| Compare rallies | Use `BVOpenings.renderComparison` inside `.bv-match-tools` for points, bookmarks and partner comparisons. Align by shot number, not hit count. Below 40 rem of available width, stack each rally under its heading. |
+| Rally check | Use a labelled native field in the editor. Keep timing warnings, preview and undo separate from approval. |
+| Bookmarks | The editor links to the private question in summary. Keep an unsaved draft, retry and the changed-in-another-tab choice distinct. Move and remove tools show names on focus, hover and touch. |
+| Doubles | Separate partner, server and unknown hitter. Formation is an observation; dashed suggested cover is not tracking. Tab to the court and use Enter, arrows or Delete. |
+| Errors | Mark a miss and optional pressure shot only on eligible rallies. Keep stale calls, failure, retry and undo visible. |
+
+Use native `details` for local folds and linked disclosure buttons for table rows. Keep `aria-busy` on pending edits. Verify Tab and Shift+Tab, Enter, Space, editing text, returning from comparison, and focus after save and undo in both hosts. Check the same saved match after reload, including unchanged CSV content after private edits. Run `node --test tests/summary-rallies.test.mjs tests/match-tools.test.mjs tests/openings.test.mjs tests/rally-check.test.mjs tests/bookmarks.test.mjs tests/doubles.test.mjs tests/review-errors.test.mjs` after building.

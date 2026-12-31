@@ -66,3 +66,34 @@ controls(document.querySelector("#document"));
 const shadow = document.querySelector("#shadow").attachShadow({ mode: "open" });
 shadow.append(el("link", { rel: "stylesheet", href: "../dist/styles.css" }), document.querySelector("style").cloneNode(true));
 controls(shadow);
+
+function reviewExample(root) {
+  const videoKey = "practice";
+  const confirmations = {};
+  const rallies = ["Short", "Flick", ""].map((serveType, index) => {
+    const start = 139 + index * 25;
+    const items = ["Serve", "Lift", index === 1 ? "Clear" : "Smash"].map((label, n) => ({
+      record: { eventId: `${index}-${n}`, startSec: start + n, label,
+        original: { player: ["A1", "B1", index === 1 ? "A1" : "A2"][n], serveType: n ? null : serveType } }
+    }));
+    const group = { id: `example-${index}`, start: start * 1000, end: (start + 4) * 1000, items };
+    if (index < 2) confirmations[group.id] = BVAnalysis.opening(group, videoKey).signature;
+    return { number: index + 6, group, score: { id: group.id, eligible: true, stale: false,
+      bounds: { startSec: start, endSec: start + 4 }, result: index ? "B" : "A" } };
+  });
+  const snapshot = { videoKey, confirmations, rallies, pendingHits: [{ timeMs: 190500 }] };
+  const output = el("div", { "aria-live": "polite" });
+  const picker = ui.field("Compare rally 6 with", { onChange: draw }, rallies.slice(1).map(rally =>
+    el("option", { value: rally.group.id }, [`Rally ${rally.number}`])));
+  function draw() {
+    output.replaceChildren(BVOpenings.renderComparison(snapshot, [rallies[0].group.id, picker.value]));
+  }
+  draw();
+  root.append(el("div", { className: "bv-match-tools" }, [
+    el("label", {}, ["Compare rally 6 with", picker]), output,
+    el("details", {}, [el("summary", {}, ["Rally check, Bookmarks, Doubles and Errors"]),
+      el("div", {}, [ui.reviewState("Timing pending", "pending"), ui.reviewState("Bookmark saved", "approved"),
+        ui.reviewState("Suggested cover for A2", "suggested"), ui.reviewState("Miss not saved. Try again.", "failed")])])
+  ]));
+}
+reviewExample(document.querySelector("#review"));

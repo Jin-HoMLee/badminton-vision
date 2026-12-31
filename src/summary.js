@@ -134,18 +134,18 @@
   function seconds(ms) { return (ms / 1000).toFixed(3); }
   var selectedSide = "", selectedReturn = "", patternPage = 0;
   var patternControls = new Map(), linkedRows = new Map();
-  function cue(shot, legend) {
+  function cue(shot, legend, type) {
     var attack = ["Smash", "Half Smash", "Net Kill"].includes(shot);
     var tone = attack ? "Attack" : shot === "Lift" ? "Defence" : shot === "Drive" ? "Neutral" : "";
-    var name = legend ? tone : shot || "Unclassified";
-    if (!tone) return ui.el("strong", {}, [ui.icon(shot), name]);
+    var name = legend ? tone : ui.shotName(shot || "Unclassified", type);
+    if (!tone) return ui.el("strong", { className: "bv-shot-name" }, [ui.shotIcon(name), name]);
     var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true");
     var path = document.createElementNS("http://www.w3.org/2000/svg", "path");
     path.setAttribute("d", attack ? "M8 13 16 3 21 3 21 8 11 16 M5 10 14 19 M3 21 9 15 M2 18 6 22" :
       shot === "Lift" ? "M12 2 21 6V11Q21 18 12 22Q3 18 3 11V6Z" : "M3 12H21M16 7L21 12 16 17");
     svg.appendChild(path);
-    return ui.el("strong", { className: "bv-cue " + tone.toLowerCase(), "aria-label": legend ? tone : name + ", " + tone }, [svg, name]);
+    return ui.el("strong", { className: "bv-cue " + tone.toLowerCase(), "aria-label": legend ? tone : name + ", " + tone }, [legend ? null : ui.shotIcon(shot), svg, name]);
   }
   function patternButton(key, children, action, selected) {
     var button = ui.el("button", { type: "button", "aria-pressed": selected, onClick: function () {
@@ -212,8 +212,8 @@
       children.push(ui.el("div", { className: "bv-pattern-line" }, [matches.length > 1 ? page(-1) : null,
         ui.el("strong", { "aria-live": "polite" }, ["Pattern " + (patternPage + 1) + " of " + matches.length]), matches.length > 1 ? page(1) : null]));
       children.push(ui.el("div", { className: "bv-order" }, entries[0].shots.map(function (shot, i) {
-        return ui.el("div", {}, [["1st shot", "2nd shot", "3rd shot"][i], ui.el("b", { className: "side-" + shot.player[0] }, [shot.player]), cue(shot.shot),
-          i ? null : ui.el("small", {}, [[shot.type, shot.placement].filter(Boolean).join(" · ")])]);
+        return ui.el("div", {}, [["1st shot", "2nd shot", "3rd shot"][i], ui.playerCode(shot.player), cue(shot.shot, false, shot.type),
+          i ? null : ui.el("small", {}, [shot.placement])]);
       })));
       children.push(ui.el("div", { className: "bv-pattern-line" }, [ui.el("strong", {}, [entries.length + " of " + side.total])].concat(entries.map(timeLink))));
     } else children.push(ui.el("p", {}, ["Label the serve, return and third shot, then check them above."]));
@@ -256,7 +256,7 @@
       if (!player || /^(unknown|n\/a)$/i.test(player)) player = "Player unknown";
       if (/^[AB]$/.test(player)) player = "Player " + player;
       return ui.el("li", { "data-player": player }, [
-        ui.el("span", {}, [player]), ui.el("span", {}, [cue(record.label), record.label === "Serve" ? ui.el("small", { style: { display: "block" } }, [[record.original.serveType, record.original.servePlacement].filter(Boolean).join(" · ")]) : null]),
+        ui.el("span", {}, [player]), ui.el("span", {}, [cue(record.label, false, record.original?.serveType), record.label === "Serve" ? ui.el("small", { style: { display: "block" } }, [record.original?.servePlacement]) : null]),
         ui.el("span", { className: "bv-saved-time" }, [clock]), item.reason ? ui.el("small", {}, [item.reason]) : null
       ]);
     }));
@@ -289,7 +289,7 @@
     var i = entries.indexOf(current);
     var next = entries.slice(i + 1).concat(entries.slice(0, i)).find(function (entry) { return entry.signature && !entry.confirmed; });
     function refresh(message) { checkNotice = message || ""; reviewSnapshot = null; render(); }
-    var selector = ui.el("select", { "aria-label": "Check rally", onChange: function (event) {
+    var selector = ui.field("Check rally", { onChange: function (event) {
       selectedOpening = event.target.value; refresh();
     } }, entries.map(function (entry) {
       var number = intervalIds.indexOf(entry.group.id);
@@ -298,24 +298,38 @@
     selector.value = id;
     patternControls.set("opening-selector", selector);
     function confirm() {
+      var action = patternControls.get("confirmation");
+      if (action.getAttribute("aria-busy") === "true") return;
+      action.setAttribute("aria-busy", "true");
+      action.setAttribute("aria-disabled", "true");
       chrome.runtime.sendMessage({ type: "CHECK_OPENING", key: openingKey, rally: id, version: version,
         previous: map && map[id] || "", signature: current.confirmed ? "" : current.signature }, function (ok) {
+        action.setAttribute("aria-busy", "false");
+        action.setAttribute("aria-disabled", "false");
         checkNotice = chrome.runtime.lastError || !ok ? "Opening check not saved. Check the latest labels and try again." : "";
         reviewSnapshot = null; readStorage();
       });
     }
     function edit() { openEditor(id, {}, refresh); }
+    function control(key, label, options) {
+      var action = ui.button(label, options);
+      if (key === "confirmation") action.setAttribute("aria-describedby", "opening-verdict");
+      patternControls.set(key, action);
+      return action;
+    }
+    var verdict = checkNotice || (current.confirmed ? "Confirmed" : current.signature ? "Not confirmed. Did you mark every hit up to shot three?" : current.reason);
     return ui.el("section", { className: "bv-opening-check" }, [
-      ui.el("h3", {}, [ui.icon("Serve"), "First 3 shots"]), selector,
-      ui.button("Next unchecked", { icon: "arrow-right", size: "sm", disabled: !next, onClick: function () { selectedOpening = next.group.id; refresh(); } }),
+      ui.el("h3", {}, [ui.icon("Serve"), "First 3 shots"]), ui.el("label", {}, ["Check rally", selector]),
+      control("next-opening", "Next unchecked", { icon: "arrow-right", size: "sm", disabled: !next, title: next ? null : "No other opening is ready to check", onClick: function () { selectedOpening = next.group.id; refresh(); } }),
+      next ? null : ui.el("small", {}, ["No other opening is ready to check."]),
       ui.el("ol", {}, current.shots.map(function (shot, index) {
         var item = current.group.items[index], time = window.BVRallyLabeler.formatSeconds;
-        return ui.el("li", {}, [["Serve", "Return", "Third shot"][index] + " · " + (shot.player || "Unknown") + " ", cue(shot.shot),
-          " " + [shot.type, shot.placement, time(shot.start), item.until != null ? "– " + time(item.until) : ""].filter(Boolean).join(" ")]);
+        return ui.el("li", {}, [["Serve", "Return", "Third shot"][index] + " · ", ui.playerCode(shot.player), " ", cue(shot.shot, false, shot.type),
+          " " + [shot.placement, time(shot.start), item.until != null ? "– " + time(item.until) : ""].filter(Boolean).join(" ")]);
       })),
-      ui.el("p", { role: "status" }, [checkNotice || (current.confirmed ? "Confirmed" : current.signature ? "No contact skipped between serve, return and third shot?" : current.reason)]),
-      current.signature ? ui.button(current.confirmed ? "Undo confirmation" : "Confirm first 3 shots", { icon: current.confirmed ? "undo" : "check", size: "sm", onClick: confirm }) : null,
-      ui.button("Edit labels", { icon: "pencil", size: "sm", onClick: edit })
+      ui.el("p", { id: "opening-verdict", role: "status" }, [ui.reviewState(verdict, checkNotice ? "failed" : current.confirmed ? "approved" : "pending")]),
+      current.signature ? control("confirmation", current.confirmed ? "Undo confirmation" : "Confirm first 3 shots", { variant: current.confirmed ? "secondary" : "primary", icon: current.confirmed ? "undo" : "check", size: "sm", onClick: confirm }) : null,
+      control("edit-opening", "Edit labels", { icon: "pencil", size: "sm", onClick: edit })
     ]);
   }
   var gameScope;
@@ -353,7 +367,7 @@
       if (gameScope !== undefined) model = gameReview(model, scores);
     }
     if (model.reason) details.push(ui.el("p", { role: "status" }, [
-      model.pending ? model.pending + " pending · " : "", model.reason
+      ui.reviewState((model.pending ? model.pending + " pending · " : "") + model.reason, "pending")
     ]));
     if (model.totals) {
       details.push(ui.el("p", {}, [model.complete ? "Only saved, reviewed rallies count, not all play in the editor range." + (records.length ? " Saved labels may cover only some shots." : "") : "Provisional totals · Only checked and retained rallies so far."]));
@@ -381,10 +395,10 @@
       model.rows.forEach(function (row, i) {
         var score = scores.get(row.rally_id);
         var name = rallyName(row.rally_id);
-        var cells = [name, time(row.start_sec), time(row.end_sec), seconds(row.duration) + " s", actions[row.action]];
+        var cells = [name, time(row.start_sec), time(row.end_sec), seconds(row.duration) + " s", ui.reviewState(actions[row.action], actions[row.action].toLowerCase())];
         if (scored) {
           var result = score.result === "let" ? "Let" : score.result ? score.result + " won" : "";
-          cells.push(score.stale ? "Check score" : [score.game ? "Game " + score.game : "", score.before?.join("–"), result].filter(Boolean).join(" · ") || "–");
+          cells.push(score.stale ? ui.reviewState("Check score", "pending") : [score.game ? "Game " + score.game : "", score.before?.join("–"), result].filter(Boolean).join(" · ") || "–");
         }
         var items = breakdown.groups[i].items;
         var disclosure = items && items.length ? labelDisclosure(items, row.rally_id, labels.length, row.action === "addition" ? name + " · " + time(row.start_sec) : name) : null;
@@ -548,7 +562,7 @@
       });
       picker.setAttribute("aria-label", "Rallies CSV source");
     }
-    var button = ui.button("Rallies CSV", { variant: "primary", icon: "download", disabled: !offer.rows.length, onClick: function () {
+    var button = ui.button("Rallies CSV", { icon: "download", disabled: !offer.rows.length, onClick: function () {
       if (version !== revision || !offer.rows.length) return;
       readStorage(function () {
         var latest = rallyExport();
@@ -573,7 +587,7 @@
     var diagnostic = fixtureRuntime();
     var ranked = window.BVAnalysis.rankRallies(diagnostic ? data.rallies : result && Array.isArray(result.rallies) ? result.rallies : []).slice(0, 5);
     var header = ui.el("header", { className: "bv-summary-header" }, [
-      ui.iconButton("arrow-left", "Back to video", { variant: "solid", size: "md", onClick: backToVideo }),
+      ui.tool("arrow-left", "Back to video", { variant: "solid", size: "md", onClick: backToVideo }),
       ui.el("div", { className: "bv-summary-heading" }, [
         ui.el("h1", {}, ["Match summary"]),
         ui.el("p", {}, ["Video: " + currentVideoLabel() + " · Dataset: " + (openingKey || storedState.videoKey || currentVideoUrl()) + " · local data only, nothing uploaded"])
@@ -623,7 +637,11 @@
     summaryRoot = ui.el("div", { className: "bv-summary-inner" }, before.concat(reviewedBlock(review, manualSummary.records), after));
     app.replaceChildren(summaryRoot);
     syncDisclosures();
-    if (patternControls.has(patternFocus)) patternControls.get(patternFocus).focus({ preventScroll: true });
+    if (patternFocus) {
+      var target = patternControls.get(patternFocus);
+      if (!target || target.disabled) target = patternControls.get("opening-selector");
+      target?.focus({ preventScroll: true });
+    }
     if (disclosures.has(focusKey)) disclosures.get(focusKey).button.focus({ preventScroll: true });
   }
   function readStorage(onCurrent) {

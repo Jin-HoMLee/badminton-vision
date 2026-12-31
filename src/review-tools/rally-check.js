@@ -160,7 +160,7 @@
       return panel;
     }
     const key = check => JSON.stringify(check.gap ?? [check.rallyId, check.kind]);
-    const select = ui.el("select", { "aria-label": "Timing to check" }, checks.map(check => {
+    const select = ui.el("select", { className: "bv-field", "aria-label": "Timing to check" }, checks.map(check => {
       const row = snapshot.rallies.find(item => item.id === check.rallyId);
       const title = row ? `Rally ${row.number ?? row.id} ${check.kind}` : `${(check.gap.endMs - check.gap.startMs) / 1000} s gap`;
       return ui.el("option", { value: key(check) }, [title + " at " + clock(row ? row[check.kind + "Ms"] : check.gap.startMs)]);
@@ -213,7 +213,7 @@
     const initial = checks.find(item => key(item) === snapshot.selectedCheckKey) || checks[0];
     select.value = key(initial);
     show(initial, false);
-    panel.append(select, body, status);
+    panel.append(ui.el("label", {}, ["Timing to check", select]), body, status);
     return panel;
   }
 

@@ -77,7 +77,7 @@
     const candidates = snapshot.rallies.filter(rally => !rows.some(other =>
       other !== row && other.ref.intervalId === rally.intervalId));
     if (!snapshot.reviewId || !candidates.length) return null;
-    const picker = el('select', { 'aria-label': `New rally for bookmark at ${time(row.ref.startMs)}` }, [
+    const picker = root.BVUI.field(`New rally for bookmark at ${time(row.ref.startMs)}`, {}, [
       el('option', { value: '' }, 'Choose rally'),
       ...candidates.map(rally => el('option', { value: rally.intervalId }, `${name(rally)} at ${time(rally.startMs)}`))
     ]);
@@ -86,7 +86,7 @@
       if (rally) replace(rows.map(other => other === row ? reference(snapshot, rally) : other.ref));
     } });
     picker.addEventListener('change', () => { connect.disabled = !picker.value; });
-    return el('div', { className: 'bv-mark-line' }, [picker, connect]);
+    return el('div', { className: 'bv-mark-line' }, [el('label', {}, ['New rally', picker]), connect]);
   }
 
   function comparison(snapshot, actions, rows) {
@@ -102,7 +102,7 @@
   }
 
   function render(snapshot, actions) {
-    const { el, button, iconButton, icon } = root.BVUI;
+    const { el, button, tool, icon } = root.BVUI;
     const { rows, question } = project(snapshot);
     const replace = items => edit(snapshot, actions, { items });
     function move(row, delta) {
@@ -121,23 +121,23 @@
       return el('li', { 'data-review-row': 'bookmark:' + ref.intervalId }, [
         el('div', { className: 'bv-mark-line' }, [
           rally && el('strong', {}, label), icon('clock', 14), el('span', {}, stamp),
-          rally ? result : status === 'missing' ? 'Rally missing' : 'Rally changed',
+          rally ? result : root.BVUI.reviewState(status === 'missing' ? 'Rally missing' : 'Rally changed', 'pending'),
           status === 'incomplete' && el('strong', {}, 'Incomplete')
         ]),
         !rally && reconnect(snapshot, rows, row, replace),
         el('div', { className: 'bv-mark-line' }, [
           rally && button('Open editor', { size: 'sm', icon: 'pencil', ariaLabel: `Open editor for ${label}`,
             onClick: () => actions.openEditor(context(snapshot), ref) }),
-          index > 0 && iconButton('chevron-up', `Move ${label} up`, { onClick: () => move(row, -1) }),
-          index < rows.length - 1 && iconButton('chevron-down', `Move ${label} down`, { onClick: () => move(row, 1) }),
-          iconButton('x', `Remove ${label}`, { onClick: () => replace(rows.filter(r => r !== row).map(r => r.ref)) })
+          index > 0 && tool('chevron-up', `Move ${label} up`, { onClick: () => move(row, -1) }),
+          index < rows.length - 1 && tool('chevron-down', `Move ${label} down`, { onClick: () => move(row, 1) }),
+          tool('x', `Remove ${label}`, { onClick: () => replace(rows.filter(r => r !== row).map(r => r.ref)) })
         ])
       ]);
     }
     function practiceQuestion() {
       if (actions.question) return button('Practice question in Match summary', { icon: 'pencil', onClick: actions.question });
       const count = el('span', {}, `${question.length}/${questionLimit}`);
-      const field = el('textarea', { rows: 2, maxlength: questionLimit, spellcheck: 'false' });
+      const field = el('textarea', { className: 'bv-field', rows: 2, maxlength: questionLimit, spellcheck: 'false' });
       field.value = question;
       field.addEventListener('input', () => {
         count.textContent = `${field.value.length}/${questionLimit}`;

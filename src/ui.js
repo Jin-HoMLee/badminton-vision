@@ -175,6 +175,19 @@
     return svg;
   }
 
+  function shotName(label, type) {
+    return label === "Serve" && Object.hasOwn(serveMarks, type) ? type + " serve" : label || "Unlabelled";
+  }
+
+  function playerCode(player) {
+    return el("strong", { "data-review-side": /^[AB][12]?$/.test(player) ? player[0] : null }, [player || "Unknown"]);
+  }
+
+  function reviewState(text, tone) {
+    var glyph = { approved: "check", added: "plus", corrected: "pencil", pending: "clock", failed: "triangle-alert", suggested: "crosshair" }[tone];
+    return el("span", { className: "bv-review-state", "data-state": tone }, [icon(glyph || "info", 16), text]);
+  }
+
   function field(label, attrs, options) {
     return el(options ? "select" : "input", Object.assign({}, attrs, {
       className: "bv-field " + (attrs.className || ""), "aria-label": label
@@ -231,7 +244,8 @@
   function button(label, opts) {
     opts = opts || {};
     var children = [];
-    if (opts.icon) children.push(icon(opts.icon, opts.iconSize || 16));
+    if (opts.shot) children.push(shotIcon(opts.shot));
+    else if (opts.icon) children.push(icon(opts.icon, opts.iconSize || 16));
     if (label != null && label !== "") children.push(el("span", { className: "bv-button-label" }, [label]));
     if (opts.iconRight) children.push(icon(opts.iconRight, opts.iconSize || 13));
     var attrs = { className: "bv-button " + (opts.variant || "secondary") + (opts.size ? " " + opts.size : "") + (opts.full ? " full" : "") + (opts.compact ? " compact" : ""), type: "button", disabled: opts.disabled, title: opts.title, "aria-label": opts.ariaLabel, "aria-pressed": opts.pressed, onClick: opts.onClick, style: opts.style };
@@ -524,5 +538,5 @@
     return board;
   }
 
-  root.BVUI = { shotIcon, shotStyle, field, tool, disclosure, choiceGroup, scoreBoard: scoreBoard, el: el, icon: icon, button: button, iconButton: iconButton, badge: badge, kbd: kbd, confidence: confidence, statusChip: statusChip, panel: panel, callout: callout, stepDots: stepDots, segmented: segmented, toggle: toggle, chip: chip, stat: stat, mixBar: mixBar, strokeFeedItem: strokeFeedItem, suggestionRow: suggestionRow, dimensionAxis: dimensionAxis, shotPicker: shotPicker, courtDiagram: courtDiagram, legend: legend, rallyRow: rallyRow, emptyState: emptyState, infoTip: infoTip };
+  root.BVUI = { reviewState, playerCode, shotName, shotIcon, shotStyle, field, tool, disclosure, choiceGroup, scoreBoard: scoreBoard, el: el, icon: icon, button: button, iconButton: iconButton, badge: badge, kbd: kbd, confidence: confidence, statusChip: statusChip, panel: panel, callout: callout, stepDots: stepDots, segmented: segmented, toggle: toggle, chip: chip, stat: stat, mixBar: mixBar, strokeFeedItem: strokeFeedItem, suggestionRow: suggestionRow, dimensionAxis: dimensionAxis, shotPicker: shotPicker, courtDiagram: courtDiagram, legend: legend, rallyRow: rallyRow, emptyState: emptyState, infoTip: infoTip };
 })(typeof globalThis !== "undefined" ? globalThis : window);

@@ -117,7 +117,7 @@
     };
     show();
     return el("div", { className: "bv-doubles-target" }, [pad, el("div", {}, [
-      el("strong", {}, [ui.icon("crosshair", 16), ` Suggested cover for ${name}`]),
+      el("strong", {}, [ui.reviewState(`Suggested cover for ${name}`, "suggested")]),
       el("p", {}, ["Serving pair facing the net at the top. Tap, drag or use arrow keys. This is a suggestion, not a tracked position."]), status, clear
     ])]);
   }
@@ -135,7 +135,7 @@
     view.open = !!snapshot.doublesOpen;
 
     function picker(label, rows, current, onChange) {
-      const select = el("select", { "aria-label": label }, rows.map(row => el("option", { value: row.rallyId }, [
+      const select = ui.field(label, {}, rows.map(row => el("option", { value: row.rallyId }, [
         `Rally ${row.number} · ${row.shots[2]?.shot || "Third shot"}${typeof row.servingWon === "boolean" ? row.servingWon ? " · Won" : " · Lost" : ""}`
       ])));
       select.value = current.rallyId;
@@ -169,7 +169,7 @@
         if (ref) {
           const note = annotation(snapshot, row);
           const edit = patch => actions.annotate({ ref, version: snapshot.version, patch });
-          const formation = el("select", { onChange: e => {
+          const formation = ui.field("Formation you saw at shot three", { onChange: e => {
             if (edit({ formation: e.target.value || null }) === false) e.target.value = note?.formation || "";
           } }, [
             el("option", { value: "" }, ["Not marked"]),
