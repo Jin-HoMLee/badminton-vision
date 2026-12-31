@@ -23,7 +23,10 @@ class Element {
   constructor(tag) { this.tag = tag; }
   appendChild(node) { this.children.push(node); }
   setAttribute(name, value) { this.attributes[name] = String(value); }
-  addEventListener(name, fn) { this.events[name] = fn; }
+  addEventListener(name, fn) {
+    const prior = this.events[name];
+    this.events[name] = prior ? event => { prior(event); fn(event); } : fn;
+  }
   get text() { return this.textContent + this.children.map(node => node.text).join(''); }
   all() { return [this, ...this.children.flatMap(child => child.all())]; }
   find(label) {
@@ -92,6 +95,7 @@ test('Bookmarks: compare the original pair and reorder the submitted three witho
     ['open', context, eight]
   ]);
   toggle(4);
+  assert.equal(view().find('Move Rally 4 up').text, 'Move Rally 4 up', 'Approved review tools include a visible-name alternative');
   view().click('Move Rally 4 up');
   view().click('Move Rally 4 up');
   assert.match(toggle(22).text, /Remove one to make room/);

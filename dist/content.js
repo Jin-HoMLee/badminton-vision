@@ -5460,6 +5460,7 @@
     singleton.host = host;
     host.style.position = "fixed"; host.style.zIndex = "2147483640"; host.style.pointerEvents = "none";
     shadow = host.attachShadow({ mode: "open" });
+    if (editorTools) shadow.appendChild(editorTools.announcer);
     overlayCanvas = document.createElement("canvas");
     overlayCanvas.className = "bv-overlay-canvas";
     overlayCanvas.setAttribute("aria-hidden", "true");

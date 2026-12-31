@@ -1,6 +1,6 @@
 .bv-bookmarks, .bv-bookmark-toggle {
   display: grid;
-  gap: var(--sp-4);
+  gap: var(--bv-gap);
   min-width: 0;
   color: var(--text-body);
   font: var(--type-ui-sm);
@@ -10,7 +10,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--sp-3);
+  gap: var(--bv-gap);
 }
 .bv-bookmarks .bv-mark-line:empty, .bv-bookmark-toggle span:empty { display: none; }
 .bv-bookmarks label span, .bv-bookmarks strong { color: var(--text-primary); }
@@ -18,15 +18,4 @@
 .bv-bookmarks ol { margin: 0; padding-inline-start: 1.5em; }
 .bv-bookmarks li + li { margin-top: var(--sp-5); }
 .bv-bookmarks li .bv-mark-line + .bv-mark-line { margin-top: var(--sp-2); }
-.bv-bookmarks textarea, .bv-bookmarks select {
-  box-sizing: border-box;
-  max-width: 100%;
-  background: var(--surface-raised);
-  color: var(--text-primary);
-  font: inherit;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--sp-2);
-  padding: var(--sp-3);
-}
 .bv-bookmarks textarea { display: block; width: 100%; margin-top: var(--sp-2); resize: vertical; }
-.bv-bookmarks :focus-visible, .bv-bookmark-toggle :focus-visible { outline: 2px solid var(--action-primary-fill); outline-offset: 2px; }

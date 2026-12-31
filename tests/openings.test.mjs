@@ -127,3 +127,19 @@ test('comparison keeps pending hits unnumbered and only the explicit serve butto
   const shorter = renderComparison(snapshot, ['serve-196', 'serve-550']).children[3];
   assert.equal(shorter.children[3].textContent, 'No shot recorded');
 });
+
+// Approved review design: a comparison uses the recorded serve, never the other rally’s type.
+test('comparison pairs each named serve with its own mark and keeps an untyped shuttle plain', t => {
+  globalThis.document = { createElement: element, createElementNS: (_, tag) => element(tag), createTextNode: textContent => ({ textContent }) };
+  t.after(() => { delete globalThis.document; });
+  const snapshot = match();
+  const [first, second] = snapshot.rallies;
+  delete second.group.items[0].record.original.serveType;
+  const [, , left, right] = renderComparison(snapshot, [first.group.id, second.group.id]).children;
+  const icons = list => list.children.map(row => row.children.find(child => child.tag === 'svg'));
+  assert.match(left.children[0].textContent, /Short serve/);
+  assert.deepEqual(icons(left).map(node => node['data-bso-icon']), ['Short serve', 'Lift', 'Smash', 'Block', 'Net Kill']);
+  assert.equal(icons(left)[0].children[1]['data-serve'], 'S');
+  assert.equal(icons(right)[0]['data-bso-icon'], 'Serve');
+  assert.equal(icons(right)[0].children.length, 1);
+});

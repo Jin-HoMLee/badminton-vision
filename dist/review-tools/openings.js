@@ -1,6 +1,6 @@
 (function (root) {
   'use strict';
-  const { el, icon, button } = root.BVUI;
+  const { el, icon, button, field, playerCode, shotName, shotIcon, reviewState } = root.BVUI;
   const fields = { game: 'Scope', format: 'Format', side: 'Serving side', type: 'Serve', placement: 'Placement', reply: 'Return', third: 'Third shot' };
 
   // Each rally pairs a groupLabels group (ms bounds) with its scoreRows row.
@@ -72,7 +72,7 @@
   function contacts(row) {
     const group = row.rally.group;
     return group.items.map(({ record }) => ({
-      id: record.eventId, player: root.BVAnalysis.hitter(record.original), label: record.label,
+      id: record.eventId, player: root.BVAnalysis.hitter(record.original), label: shotName(record.label, record.original?.serveType),
       ms: record.startSec == null ? NaN : Math.round(record.startSec * 1000)
     }));
   }
@@ -80,7 +80,7 @@
   function pendingNotes(snapshot, row) {
     const { start, end } = row.rally.group;
     return (snapshot.pendingHits || []).filter(hit => hit.timeMs >= start && hit.timeMs < end)
-      .map(hit => el('div', {}, ['Pending hit at ', time(hit.timeMs)]));
+      .map(hit => el('div', {}, [reviewState('Pending hit at ' + time(hit.timeMs), 'pending')]));
   }
 
   // Bookmarks can compare incomplete rallies. Re-resolve both IDs against this
@@ -98,11 +98,11 @@
       ...pendingNotes(snapshot, row)
     ]));
     const columns = lists.map((list, i) => el('ol', {
-      'aria-label': title(rows[i]) + ' shots', style: { gridRow: '2 / span ' + count, gridColumn: String(i + 1) }
+      'aria-label': title(rows[i]) + ' shots', style: { gridArea: `2 / ${i + 1} / span ${count}` }
     }, Array.from({ length: count }, (_, n) => {
       const shot = list[n];
       return el('li', { 'data-event-id': shot?.id }, shot ? [
-        el('strong', {}, [shot.player || 'Unknown']), ' ', shot.label || 'Unlabelled',
+        playerCode(shot.player), ' ', shotIcon(shot.label), shot.label,
         el('div', { className: 'bo-clock' }, [icon('clock', 13), time(shot.ms)])
       ] : ['No shot recorded']);
     })));
@@ -110,7 +110,7 @@
   }
 
   function choice(label, options, value, change) {
-    const select = el('select', { 'aria-label': label, onChange: () => change(options[select.selectedIndex][0]) },
+    const select = field(label, { onChange: () => change(options[select.selectedIndex][0]) },
       options.map(([key, text]) => el('option', { selected: key === value }, [text])));
     return el('label', {}, [label, select]);
   }
@@ -125,7 +125,7 @@
         const game = row.game ? 'Game ' + row.game : 'No game marked';
         return el('div', { className: 'bo-row' }, [
           actions.select ? button(label, { onClick: () => actions.select(row.rally) }) : el('span', {}, [label]),
-          el('span', {}, [game]), el('span', {}, [row.opening.shots.map(s => s.player).join(' → ')]),
+          el('span', {}, [game]), el('span', {}, row.opening.shots.flatMap((s, i) => [i ? ' → ' : '', playerCode(s.player)])),
           el('strong', {}, [result(row)]), controls(row, actions)
         ]);
       }));
@@ -167,8 +167,8 @@
         const headline = decided ? `${wins} of ${decided} won, ${losses} lost` : 'No decided points';
         const details = el('details', {}, [el('summary', {}, [
           el('strong', {}, [headline]), decided > 0 && decided < 5 ? ' (small sample)' : '',
-          el('div', {}, [format + ', ' + side + ' serves: ', icon('Serve'), type || 'Type unknown', ', ', placement || 'placement unknown',
-            ' → ', icon(reply), reply, ' → ', icon(third), third]),
+          el('div', {}, [format + ', ' + side + ' serves: ', shotIcon(shotName('Serve', type)), type ? shotName('Serve', type) : 'Serve (type unknown)', ', ', placement || 'placement unknown',
+            ' → ', shotIcon(reply), reply, ' → ', shotIcon(third), third]),
           `${rows.length} confirmed, ${pattern.matches.length - decided} excluded`
         ])]);
         details.addEventListener('toggle', () => {
@@ -184,7 +184,7 @@
         }
         views.push(el('details', {}, [el('summary', {}, [`All exclusions (${excluded.length}): `,
           [...counts].map(([reason, n]) => `${reason} (${n})`).join(', ')]),
-          ...excluded.map(row => el('div', { className: 'bo-row' }, [el('strong', {}, [title(row)]), row.reason, controls(row, actions)]))]));
+          ...excluded.map(row => el('div', { className: 'bo-row' }, [el('strong', {}, [title(row)]), reviewState(row.reason, ['Let', 'Removed rally'].includes(row.reason) ? 'neutral' : 'pending'), controls(row, actions)]))]));
       }
       output.replaceChildren(...views);
     }

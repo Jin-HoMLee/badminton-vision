@@ -146,6 +146,7 @@
   function shotIcon(name, opts) {
     opts = opts || {};
     var style = opts.style || shotStyle;
+    if (String(name).startsWith("Serve (")) name = "Serve";
     var key = String(name).replace(/ serve$/, "");
     var typed = Object.hasOwn(serveMarks, key);
     if (!typed && !Object.hasOwn(compactShots, key)) return icon("help", 17);
@@ -173,6 +174,20 @@
     path.appendChild(svgEl("path", { transform: `translate(${endX} ${endY}) rotate(${angle})`, d: "M-2.8 -1.6L0 0L-2.8 1.6" }));
     svg.appendChild(path);
     return svg;
+  }
+
+  function shotName(label, type) {
+    if (label !== "Serve" || !type) return label || "Unlabelled";
+    return Object.hasOwn(serveMarks, type) ? type + " serve" : "Serve (" + type + ")";
+  }
+
+  function playerCode(player) {
+    return el("strong", { "data-review-side": /^(?:Player )?([AB])[12]?$/i.exec(player)?.[1].toUpperCase() }, [player || "Unknown"]);
+  }
+
+  function reviewState(text, tone) {
+    var glyph = { approved: "check", added: "plus", corrected: "pencil", pending: "clock", failed: "triangle-alert", suggested: "crosshair" }[tone];
+    return el("span", { className: "bv-review-state", "data-state": tone }, [icon(glyph || "info", 16), text]);
   }
 
   function field(label, attrs, options) {
@@ -231,7 +246,8 @@
   function button(label, opts) {
     opts = opts || {};
     var children = [];
-    if (opts.icon) children.push(icon(opts.icon, opts.iconSize || 16));
+    if (opts.shot) children.push(shotIcon(opts.shot));
+    else if (opts.icon) children.push(icon(opts.icon, opts.iconSize || 16));
     if (label != null && label !== "") children.push(el("span", { className: "bv-button-label" }, [label]));
     if (opts.iconRight) children.push(icon(opts.iconRight, opts.iconSize || 13));
     var attrs = { className: "bv-button " + (opts.variant || "secondary") + (opts.size ? " " + opts.size : "") + (opts.full ? " full" : "") + (opts.compact ? " compact" : ""), type: "button", disabled: opts.disabled, title: opts.title, "aria-label": opts.ariaLabel, "aria-pressed": opts.pressed, onClick: opts.onClick, style: opts.style };
@@ -524,5 +540,5 @@
     return board;
   }
 
-  root.BVUI = { shotIcon, shotStyle, field, tool, disclosure, choiceGroup, scoreBoard: scoreBoard, el: el, icon: icon, button: button, iconButton: iconButton, badge: badge, kbd: kbd, confidence: confidence, statusChip: statusChip, panel: panel, callout: callout, stepDots: stepDots, segmented: segmented, toggle: toggle, chip: chip, stat: stat, mixBar: mixBar, strokeFeedItem: strokeFeedItem, suggestionRow: suggestionRow, dimensionAxis: dimensionAxis, shotPicker: shotPicker, courtDiagram: courtDiagram, legend: legend, rallyRow: rallyRow, emptyState: emptyState, infoTip: infoTip };
+  root.BVUI = { reviewState, playerCode, shotName, shotIcon, shotStyle, field, tool, disclosure, choiceGroup, scoreBoard: scoreBoard, el: el, icon: icon, button: button, iconButton: iconButton, badge: badge, kbd: kbd, confidence: confidence, statusChip: statusChip, panel: panel, callout: callout, stepDots: stepDots, segmented: segmented, toggle: toggle, chip: chip, stat: stat, mixBar: mixBar, strokeFeedItem: strokeFeedItem, suggestionRow: suggestionRow, dimensionAxis: dimensionAxis, shotPicker: shotPicker, courtDiagram: courtDiagram, legend: legend, rallyRow: rallyRow, emptyState: emptyState, infoTip: infoTip };
 })(typeof globalThis !== "undefined" ? globalThis : window);

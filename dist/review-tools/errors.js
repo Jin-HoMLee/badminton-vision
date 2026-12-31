@@ -109,7 +109,7 @@
       if (value !== undefined) actions.setError(row.key, value);
     };
     const rally = snapshot.rallies.find(r => r.id === snapshot.rallyId);
-    if (row?.stale) view.append(el("strong", { role: "status" }, "The rally or its shots changed. Check the miss and pressure shot again."));
+    if (row?.stale) view.append(el("strong", { role: "status" }, root.BVUI.reviewState("The rally or its shots changed. Check the miss and pressure shot again.", "pending")));
     if (!row?.eligible) {
       view.append("Choose a reviewed rally with a confirmed winner.");
     } else {
@@ -119,7 +119,7 @@
       }
       if (!row.choices.length) view.append("No confirmed shot to mark as a miss.");
       else {
-        const picker = el("select", { "aria-label": "Which shot was missed?", onChange: event => {
+        const picker = root.BVUI.field("Which shot was missed?", { onChange: event => {
           const eventId = event.target.value;
           save(eventId ? { type: "miss", eventId } : { type: "clear" });
         } }, [el("option", { value: "" }, row.miss ? "Remove miss" : "Mark a miss…"),
@@ -133,14 +133,14 @@
         if (row.call === "forced") {
           view.append(row.opponents.length ? "Pressure shot (optional)" : "No earlier opponent shot confirmed.");
           if (row.opponents.length > 3) {
-            view.append(el("select", { "aria-label": "Pressure shot", onChange: event =>
+            view.append(root.BVUI.field("Pressure shot", { onChange: event =>
               save({ type: "pressure", eventId: event.target.value || null })
             }, [el("option", { value: "" }, row.pressure ? "Remove pressure shot" : "Choose a shot…"),
               ...row.opponents.map(s => el("option", { value: s.eventId, selected: s === row.pressure }, describe(s)))]));
           } else {
             for (const shot of row.opponents) {
               const linked = shot === row.pressure;
-              view.append(button(describe(shot), { icon: shot.label, pressed: linked,
+              view.append(button(describe(shot), { shot: shot.label, pressed: linked,
                 onClick: () => save({ type: "pressure", eventId: linked ? null : shot.eventId }) }));
             }
           }
@@ -153,7 +153,7 @@
       el("span", {}, [label + " ", el("b", {}, counts[key])])));
     totals.setAttribute("role", "status");
     view.append(totals, group(
-      next && button("Next unreviewed miss", { iconRight: "arrow-right", variant: "primary", onClick: () => actions.selectRally(next) }),
+      next && button("Next unreviewed miss", { iconRight: "arrow-right", onClick: () => actions.selectRally(next) }),
       snapshot.canUndoError && button("Undo", { icon: "undo", onClick: () => actions.undoError() })
     ));
     return view;

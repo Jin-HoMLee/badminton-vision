@@ -1,16 +1,22 @@
 (function (root) {
   'use strict';
   const { snapshot, doubles, context, ref, same } = root.BVMatchTools;
-  const { el, button, icon } = root.BVUI;
+  const { el, button, icon, field, reviewState } = root.BVUI;
 
   function create(host) {
     let local = {};
+    // Both hosts replace the review subtree on storage notifications, sometimes before the reply.
+    const announcer = el('div', { className: 'bv-sr-only', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' });
+    function announce(text) { announcer.textContent = text; }
     function rememberFocus(panel, page) {
       const selector = 'button,select,textarea,summary';
       function identity(node) {
         const row = node.closest('[data-review-row]');
-        const action = node.closest('.bv-bookmark-toggle') ? 'toggle' : node.classList.contains('bv-doubles-pad') ? 'target' :
-          node.getAttribute('aria-label') || (node.tagName === 'TEXTAREA' ? 'question' : node.closest('label')?.firstChild?.textContent || node.textContent);
+        let action = node.getAttribute('data-focus-action') || node.getAttribute('aria-label');
+        if (node.closest('.bv-bookmark-toggle')) action = 'toggle';
+        else if (node.classList.contains('bv-doubles-pad')) action = 'target';
+        else if (node.tagName === 'TEXTAREA') action = 'question';
+        else if (!action) action = node.closest('label')?.firstChild?.textContent || node.textContent;
         return [node.tagName, row?.getAttribute('data-review-row'), action];
       }
       panel.addEventListener('focusin', e => { page.focus = identity(e.target); });
@@ -21,8 +27,16 @@
         if (!panel.isConnected || page !== local || page.busy || !page.focus) return;
         const matches = Array.from(panel.querySelectorAll(selector)).filter(node => same(identity(node), page.focus));
         const fallback = panel.querySelector('[aria-label="Rally to bookmark"]');
-        if (matches.length === 1) matches[0].focus({ preventScroll: true });
-        else if (page.focus[1] && page.open.Bookmarks && page.focus[1].startsWith('bookmark:')) fallback?.focus({ preventScroll: true });
+        const [tag, row, action] = page.focus;
+        if (matches.length === 1 && !matches[0].disabled) matches[0].focus({ preventScroll: true });
+        else if (tag === 'BUTTON') {
+          if (row?.startsWith('error:') || action === 'retry:errors') panel.querySelector('[aria-label="Review a miss"]')?.focus();
+          else if (['Retry question', 'Use saved question'].includes(action)) panel.querySelector('textarea')?.focus();
+          else if (['Undo break', 'Mark break', 'retry:breaks'].includes(action)) panel.querySelector('summary')?.focus();
+          else if (['Clear target', 'retry:doubles'].includes(action)) panel.querySelector('.bv-doubles-pad')?.focus();
+          else if (action === 'retry:formation') panel.querySelector('[aria-label="Formation you saw at shot three"]')?.focus();
+          else if (page.open.Bookmarks && (row?.startsWith('bookmark:') || ['Undo', 'Clear bookmarks', 'retry:bookmarks'].includes(action) || action.startsWith('Bookmark —'))) fallback?.focus();
+        }
       });
     }
     function mount(raw, videoKey, selected, game) {
@@ -35,10 +49,24 @@
       if (page.game !== game) { page.game = game; page.filters = { ...page.filters, game }; }
       match.game = game;
       match.filters = page.filters;
-      const panel = el('div', { className: 'bv-match-tools' });
-      panel.inert = !!page.busy;
-      const status = el('div', { role: 'status' }, page.notice || '');
-      function notice(text) { page.notice = status.textContent = text; return false; }
+      const panel = el('div', { className: host.editor ? 'bv-match-tools bv-product' : 'bv-match-tools' });
+      function busy(value) {
+        panel.inert = value;
+        panel.setAttribute('aria-busy', String(value));
+      }
+      busy(!!page.busy);
+      const status = el('div');
+      function notice(text, tone = 'pending') {
+        page.notice = text;
+        page.tone = tone;
+        status.replaceChildren(...(text ? [reviewState(text, tone)] : []));
+        if (panel.isConnected && !panel.inert && local === page) announce(text);
+        return false;
+      }
+      if (page.notice) {
+        status.replaceChildren(reviewState(page.notice, page.tone));
+        if (page.tone === 'approved') page.notice = '';
+      }
       function questionConflict() {
         return page.draft && page.draft.base !== (match.annotations.bookmarks?.question || '');
       }
@@ -51,7 +79,9 @@
         const old = match.annotations;
         const previous = kind === 'bookmarks' ? old.bookmarks || { items: [], question: '' } :
           kind === 'errors' ? old.errors?.[id] || null : value;
-        panel.inert = page.busy = true;
+        page.busy = true;
+        busy(true);
+        announce('');
         const questionOnly = kind === 'bookmarks' && !undo && value.question !== undefined;
         if (questionOnly) status.textContent = 'Saving…';
         else notice('Saving…');
@@ -62,15 +92,18 @@
             status.textContent = page.notice || '';
           } else if (!ok) {
             page.failed = command;
-            notice('Not saved. Check the latest rally and try again.');
+            notice('Not saved. Check the latest rally and try again.', 'failed');
           } else {
             page.failed = null;
-            page.notice = '';
+            const saved = { bookmarks: questionOnly ? 'Practice question saved.' : 'Bookmarks saved.',
+              errors: 'Miss review saved.', doubles: 'Doubles note saved.', breaks: 'Break saved.' };
+            notice(undo ? 'Change undone.' : saved[kind], 'approved');
             if (kind === 'bookmarks' && value.question !== undefined && page.draft?.text === value.question) delete page.draft;
             page.undo[kind] = undo ? null : { previous, id, key, after: next[kind] };
           }
           if (local === page) {
-            panel.inert = false;
+            busy(false);
+            announce(!ok && questionOnly ? 'Practice question not saved.' : page.notice);
             host.refresh();
           }
         }
@@ -104,7 +137,7 @@
         panel.appendChild(box);
       }
       function pick(label, current, onPick) {
-        const select = el('select', { 'aria-label': label, onChange: e => onPick(e.target.value) }, match.rallies.map(r =>
+        const select = field(label, { onChange: e => onPick(e.target.value) }, match.rallies.map(r =>
           el('option', { value: r.id }, `Rally ${r.number} · ${root.BVRallyLabeler.formatSeconds(r.startMs / 1000)}`)));
         select.value = current;
         return select;
@@ -115,15 +148,26 @@
       }
       const actions = { openEditor: r => open(r), goToServe: r => open(r, true) };
       const questionFeedback = el('div');
+      const draftStatus = el('div', { role: 'status' });
       function clearQuestion() {
         delete page.draft;
         questionFeedback.replaceChildren();
+        draftStatus.replaceChildren();
       }
       const marks = {
         question: host.question,
         draft(text, saved) {
+          if (page.tone === 'approved') {
+            announce('');
+            status.replaceChildren();
+            page.tone = null;
+            page.notice = '';
+          }
           if (text === saved) clearQuestion();
-          else page.draft = { text, base: page.draft?.base ?? saved };
+          else {
+            if (!page.draft) draftStatus.replaceChildren(reviewState('Unsaved practice question', 'pending'));
+            page.draft = { text, base: page.draft?.base ?? saved };
+          }
         },
         restore(field, count, saved) {
           if (!page.draft) return;
@@ -137,8 +181,12 @@
       };
       const comparison = el('div', { tabindex: '-1' });
       function compare(a, b) {
+        const origin = panel.getRootNode().activeElement;
         comparison.replaceChildren(root.BVOpenings.renderComparison(match, [a, b], actions),
-          button('Close comparison', { icon: 'x', onClick: () => comparison.replaceChildren() }));
+          button('Close comparison', { icon: 'x', onClick() {
+            comparison.replaceChildren();
+            origin?.focus();
+          } }));
         comparison.focus();
       }
       if (host.editor) {
@@ -185,17 +233,20 @@
         if (current) show(current.id);
         const view = root.BVBookmarks.render({ ...match, canUndoBookmarks: canUndo('bookmarks') }, marks);
         view.id = 'bookmarks';
+        if (!host.editor) view.appendChild(draftStatus);
         if (page.draft) view.appendChild(questionFeedback);
         if (page.draft && !questionConflict()) {
-          questionFeedback.appendChild(el('p', { role: 'status' }, 'Practice question not saved.'));
-          questionFeedback.appendChild(button('Retry note', { onClick() {
+          questionFeedback.appendChild(el('p', {}, reviewState('Practice question not saved.', 'failed')));
+          const retry = button('Retry note', { icon: 'redo', onClick() {
             return page.draft && save('bookmarks', { question: page.draft.text });
-          } }));
+          } });
+          retry.setAttribute('data-focus-action', 'Retry question');
+          questionFeedback.appendChild(retry);
         } else if (page.draft) {
           questionFeedback.appendChild(el('p', { role: 'alert' }, ['Question changed in another tab. Saved: ', match.annotations.bookmarks?.question || '(empty)']));
           questionFeedback.appendChild(button('Use saved question', { onClick() { clearQuestion(); host.refresh(); } }));
         }
-        return el('div', {}, [match.rallies.length ? pick('Rally to bookmark', current?.id || '', show) : null, toggle, view]);
+        return el('div', {}, [match.rallies.length ? el('label', {}, ['Rally to bookmark', pick('Rally to bookmark', current?.id || '', show)]) : null, toggle, view]);
       });
       if (!host.editor && match.rallies.length) fold('Errors', 'pencil', () => {
         const detail = el('div');
@@ -207,16 +258,16 @@
           const shot = el('ol', { 'aria-label': `Rally ${rally.number} shots` });
           detail.replaceChildren(root.BVReviewErrors.render({ ...match, rallyId: id, canUndoError: canUndo('errors') && page.undo.errors.id === id }, {
             setError: (key, value) => save('errors', value, id, key), undoError: () => undo('errors'),
-            selectRally: key => show(key.rallyId), selectShot: (_, eventId) => {
+            selectRally: key => { show(key.rallyId); picker.focus(); }, selectShot: (_, eventId) => {
               const rows = rally.shots.map((s, i) => el('li', { tabindex: '-1', 'aria-current': s.eventId === eventId },
-                `${s.eventId === eventId ? 'Pressure · ' : ''}Shot ${i + 1} · ${s.hitter || 'Unknown'} ${s.label} · ${root.BVRallyLabeler.formatSeconds(s.timeMs / 1000)}`));
+                [`${s.eventId === eventId ? 'Pressure · ' : ''}Shot ${i + 1} · `, root.BVUI.playerCode(s.hitter), ` ${s.label} · ${root.BVRallyLabeler.formatSeconds(s.timeMs / 1000)}`]));
               shot.replaceChildren(...rows);
               rows[rally.shots.findIndex(s => s.eventId === eventId)]?.focus();
             }
           }), shot);
         }
         show(match.rallies.find(r => r.id === page.error)?.id || match.rallies.find(r => r.scoreValid && ['A','B'].includes(r.result))?.id || match.rallies[0].id);
-        return el('div', {}, [picker, detail]);
+        return el('div', {}, [el('label', {}, ['Review a miss', picker]), detail]);
       });
       panel.appendChild(status);
       const failed = page.failed;
@@ -227,15 +278,17 @@
           panel.appendChild(el('p', {}, point ? `Unsaved target for ${point.player}: ${Math.round(point.x * 100)}% from left, ${Math.round(point.y * 100)}% from net` :
             'formation' in patch ? `Unsaved formation: ${patch.formation || 'Not marked'}` : 'Target removal not saved.'));
         }
-        panel.appendChild(button(page.draft ? 'Retry other edit' : 'Retry note', { onClick() {
+        const retry = button(page.draft ? 'Retry other edit' : 'Retry note', { icon: 'redo', onClick() {
           return save(failed.kind, failed.value, failed.id, failed.key, failed.remove);
-        } }));
+        } });
+        retry.setAttribute('data-focus-action', 'retry:' + (patch && 'formation' in patch ? 'formation' : failed.kind));
+        panel.appendChild(retry);
       }
       panel.appendChild(comparison);
       rememberFocus(panel, page);
       return panel;
     }
-    return { mount };
+    return { mount, announcer, announce };
   }
   root.BVReviewView = { create };
 })(globalThis);
