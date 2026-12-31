@@ -225,9 +225,10 @@
     var id = null;
     if (host === "youtube.com" || host === "m.youtube.com" || host === "youtu.be") {
       if (host === "youtu.be") id = parsed.pathname.split("/").filter(Boolean)[0] || null;
+      if (host !== "youtu.be" && parsed.pathname.startsWith("/live/")) id = parsed.pathname.split("/")[2];
       try { id = id || parsed.searchParams.get("v"); } catch (_) {}
       if (!id) {
-        var pathMatch = parsed.pathname.match(/^\/(?:shorts|embed|live)\/([^/]+)/);
+        var pathMatch = parsed.pathname.match(/^\/(?:shorts|embed)\/([^/]+)/);
         if (pathMatch) id = pathMatch[1];
       }
     }

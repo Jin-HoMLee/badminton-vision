@@ -27,7 +27,7 @@ Prerequisites: **Node.js ≥ 20** and **Chrome ≥ 148**.
 npm run build
 ```
 
-Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select the `dist/` directory. Open any badminton match on `youtube.com/watch` and click the Badminton Vision toolbar badge.
+Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select the `dist/` directory. Open a badminton match on `youtube.com/watch?v=<videoId>` or `youtube.com/live/<videoId>` and click the Badminton Vision toolbar badge.
 
 Rebuild, test, or package:
 
@@ -50,7 +50,7 @@ Implementation and runtime details live in [`docs/runtime.md`](docs/runtime.md) 
 
 ## 1. Product promise
 
-While a user watches a badminton match on `youtube.com/watch`, Badminton Stats Overlay (BSO) builds a rally timeline and lightweight statistics locally. It adds a sibling overlay over the player; it never pauses, mutes, resizes, replaces, or re-renders the YouTube video. In either rally timeline, choosing a rally bar or moving the playhead deliberately seeks the video. The Match editor also lets you mark points and jump to a game or a serve by score. Selecting shots, filtering or opening the editor from Match summary never seeks. Only **Go to serve** requests a jump from the review tools. Automatic analysis is a suggestion layer. Manual labeling is always available and exports portable CSV data.
+Both YouTube links share saved work for the same video ID. While a user watches a badminton match, Badminton Stats Overlay (BSO) builds a rally timeline and lightweight statistics locally. It adds a sibling overlay over the player; it never pauses, mutes, resizes, replaces, or re-renders the YouTube video. In either rally timeline, choosing a rally bar or moving the playhead deliberately seeks the video. The Match editor also lets you mark points and jump to a game or a serve by score. Selecting shots, filtering or opening the editor from Match summary never seeks. Only **Go to serve** requests a jump from the review tools. Automatic analysis is a suggestion layer. Manual labeling is always available and exports portable CSV data.
 
 The product is designed for broadcast/pro footage and personal YouTube uploads. There is no account, upload, remote inference service, token meter, or required companion app in the MVP.
 
@@ -277,7 +277,7 @@ The tracked `dist/` snapshot is not the package inventory. `tests/build.test.mjs
 compares the rebuilt files against `expectedFiles`, including
 `offscreen/hough-court-lines-adapter.js`.
 
-Load `dist/` from `chrome://extensions` with **Developer mode → Load unpacked**. The action popup is the 360px control center. On a YouTube watch page it sends explicit messages to the sibling content overlay, which provides independent raw inference, optional four-corner court setup, Minimal-first live panels, inline suggestion correction, keyboard-first manual labeling, and the summary/export tab. The same content UI receives runtime capability/result messages through the small seam in `src/runtime.js`.
+Load `dist/` from `chrome://extensions` with **Developer mode → Load unpacked**. The action popup is the 360px control center. On a YouTube watch or replay page it sends explicit messages to the sibling content overlay, which provides independent raw inference, optional four-corner court setup, Minimal-first live panels, inline suggestion correction, keyboard-first manual labeling, and the summary/export tab. The same content UI receives runtime capability/result messages through the small seam in `src/runtime.js`.
 
 The canonical analyzer is the bundled local `lightweight-openpose-lite-256-v1`
 path: an Apache-2.0 LiteRT/TFLite conversion with an 18-keypoint heatmap

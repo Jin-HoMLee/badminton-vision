@@ -615,9 +615,10 @@
       var id = null;
       if (host === "youtube.com" || host === "m.youtube.com" || host === "youtu.be") {
         if (host === "youtu.be") id = parsed.pathname.split("/").filter(Boolean)[0] || null;
+        if (host !== "youtu.be" && parsed.pathname.startsWith("/live/")) id = parsed.pathname.split("/")[2];
         try { id = id || parsed.searchParams.get("v"); } catch (_) {}
         if (!id) {
-          var pathMatch = parsed.pathname.match(/^\/(?:shorts|embed|live)\/([^/]+)/);
+          var pathMatch = parsed.pathname.match(/^\/(?:shorts|embed)\/([^/]+)/);
           if (pathMatch) id = pathMatch[1];
         }
       }
@@ -636,8 +637,9 @@
     var youtubeMatch = text.match(/^https?:\/\/(?:www\.|m\.)?(?:youtube\.com|youtu\.be)\//i);
     if (youtubeMatch) {
       var queryMatch = text.match(/[?&]v=([^&#]+)/i);
-      var pathMatch = text.match(/\/(?:shorts|embed|live)\/([^/?#]+)/i) || text.match(/^https?:\/\/youtu\.be\/([^/?#]+)/i);
-      var fallbackId = queryMatch && queryMatch[1] || pathMatch && pathMatch[1];
+      var pathMatch = text.match(/\/(?:shorts|embed)\/([^/?#]+)/i) || text.match(/^https?:\/\/youtu\.be\/([^/?#]+)/i);
+      var liveMatch = text.match(/^https?:\/\/(?:www\.|m\.)?youtube\.com\/live\/([^/?#]+)/i);
+      var fallbackId = liveMatch && liveMatch[1] || queryMatch && queryMatch[1] || pathMatch && pathMatch[1];
       if (fallbackId) {
         try { fallbackId = decodeURIComponent(fallbackId); } catch (_) {}
         return "youtube:" + fallbackId;

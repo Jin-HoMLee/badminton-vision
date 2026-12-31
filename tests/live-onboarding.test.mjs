@@ -406,7 +406,7 @@ async function createPopupSession({ deferStorage = false, failInjection = false,
   context.window = context;
   context.addEventListener = () => {};
   context.removeEventListener = () => {};
-  for (const file of ["src/fixtures.js", "src/review.js", "src/state.js", "src/ui.js", "src/popup.js"]) {
+  for (const file of ["src/fixtures.js", "src/review.js", "src/state.js", "src/ui.js", "src/extension/content/video-discovery.js", "src/popup.js"]) {
     vm.runInContext(await readFile(file, "utf8"), context, { filename: file });
   }
   return {
@@ -591,6 +591,36 @@ test("fresh rally initialization creates a complete empty workspace before impor
   buttonWithText(panel, "Add missing rally").dispatchEvent({ type: "click" });
   panel = session.overlayRoot().querySelector('[data-bso-panel="rallyLabeler"]');
   assert.equal(panel.querySelectorAll("[data-bso-rally-interval]").length, 1, "the first rally can be created in fresh state");
+});
+
+// Replay regression: the BWF live link must open the same saved match without switching tabs.
+test("YouTube replay and watch popups reach the editor with the same saved rally", async () => {
+  const { broadcasts: [sample, other] } = JSON.parse(await readFile("corpus/rally-review.json", "utf8"));
+  const id = new URL(sample.url).searchParams.get("v");
+  const videoKey = `youtube:${id}`;
+  const review = rallyModel.normalizeDocument({
+    source: { id: sample.broadcast, videoKey, videoUrl: sample.url, reviewWindow: { startSec: 1177, endSec: 1184 } },
+    intervals: [sample.evidence[3]]
+  });
+  const storedState = { videoKey, rallyReviewsByVideo: { [videoKey]: review } };
+  const replay = `https://www.youtube.com/live/${id}`;
+  const conflicting = `${replay}?v=${new URL(other.url).searchParams.get("v")}`;
+  for (const videoUrl of [replay, sample.url, conflicting]) {
+    const live = await createSession({ bundle: true, videoUrl, storedState });
+    live.flushStorage();
+    const popup = await createPopupSession({ tabUrl: videoUrl, receiver: live.onMessage, storedState });
+    assert.equal(live.host().getAttribute("data-bso-youtube-detected"), "true", videoUrl);
+    assert.equal(popup.context.BVState.videoKeyForUrl(videoUrl), videoKey);
+    buttonWithText(popup.app, "Label it myself").dispatchEvent({ type: "click" });
+    assert.equal(popup.closed, true, videoUrl);
+    assert.equal(popup.injection, null);
+    assert.ok(live.overlayRoot().querySelector(".bv-label-panel"));
+    const saved = live.storageWrites.filter(write => write.bvState).at(-1).bvState;
+    assert.equal(saved.videoKey, videoKey);
+    assert.equal(saved.rallyReviewsByVideo[videoKey].intervals[0].id, review.intervals[0].id);
+  }
+  const source = { ...review.source, videoKey: "", videoUrl: conflicting };
+  assert.equal(rallyModel.normalizeDocument({ ...review, source }, { videoKey }).source.videoKey, videoKey);
 });
 
 // Toolbar regression: Chrome reported a closed port even though the editor opened.
