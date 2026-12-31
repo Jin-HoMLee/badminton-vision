@@ -10748,6 +10748,17 @@
     const { snapshot, doubles, context, ref, same } = root.BVMatchTools;
     const { el, button, icon, field, reviewState } = root.BVUI;
 
+    function questionState(question, saved) {
+      if (!question) return { phase: 'clean' };
+      const { base, draft, submitted, result } = question;
+      if (submitted !== undefined && result === undefined) return { phase: 'pending', text: 'Saving…', tone: 'pending' };
+      if (draft === saved) return result && submitted === draft
+        ? { phase: 'saved', text: 'Practice question saved.', tone: 'approved' } : { phase: 'clean' };
+      if (base !== saved) return { phase: 'conflict', text: 'Question changed in another tab. Saved: ' + (saved || '(empty)'), tone: 'failed' };
+      if (submitted === draft && result === false) return { phase: 'rejected', text: 'Practice question not saved.', tone: 'failed' };
+      return { phase: 'editing', text: 'Unsaved practice question', tone: 'pending' };
+    }
+
     function create(host) {
       let local = {};
       // Both hosts replace the review subtree on storage notifications, sometimes before the reply.
@@ -10776,7 +10787,7 @@
           if (matches.length === 1 && !matches[0].disabled) matches[0].focus({ preventScroll: true });
           else if (tag === 'BUTTON') {
             if (row?.startsWith('error:') || action === 'retry:errors') panel.querySelector('[aria-label="Review a miss"]')?.focus();
-            else if (['Retry question', 'Use saved question'].includes(action)) panel.querySelector('textarea')?.focus();
+            else if (['Save question', 'Retry question', 'Use saved question'].includes(action)) panel.querySelector('textarea')?.focus();
             else if (['Undo break', 'Mark break', 'retry:breaks'].includes(action)) panel.querySelector('summary')?.focus();
             else if (['Clear target', 'retry:doubles'].includes(action)) panel.querySelector('.bv-doubles-pad')?.focus();
             else if (action === 'retry:formation') panel.querySelector('[aria-label="Formation you saw at shot three"]')?.focus();
@@ -10812,8 +10823,32 @@
           status.replaceChildren(reviewState(page.notice, page.tone));
           if (page.tone === 'approved') page.notice = '';
         }
+        const savedQuestion = match.annotations.bookmarks?.question || '';
+        const feedback = el('div', { className: 'bv-mark-line' });
         function questionConflict() {
-          return page.draft && page.draft.base !== (match.annotations.bookmarks?.question || '');
+          return questionState(page.question, savedQuestion).phase === 'conflict';
+        }
+        const restoredDraft = page.question?.draft;
+        function showQuestion() {
+          const { phase, text, tone } = questionState(page.question, savedQuestion);
+          feedback.replaceChildren();
+          if (text) feedback.appendChild(reviewState(text, tone));
+          if (phase === 'conflict') {
+            feedback.appendChild(button('Use saved question', { onClick() { page.question = null; host.refresh(); } }));
+          } else if (phase === 'rejected' || (phase === 'editing' && page.question.draft === restoredDraft)) {
+            // Restoring value programmatically resets the browser's change-on-blur baseline.
+            const retry = phase === 'rejected';
+            const action = button(retry ? 'Retry note' : 'Save question', { icon: retry ? 'redo' : 'check', onClick() {
+              return page.question && save('bookmarks', { question: page.question.draft });
+            } });
+            action.setAttribute('data-focus-action', retry ? 'Retry question' : 'Save question');
+            feedback.appendChild(action);
+          }
+          if (page.question && page.question.announced !== text) {
+            announce(text || '');
+            page.question.announced = text;
+          }
+          if (phase === 'clean' || phase === 'saved') page.question = null;
         }
         function save(kind, value, id, key, undo = false) {
           if (page !== local || !host.ready(match) || page.busy) return notice('Finish the current save first.');
@@ -10828,27 +10863,27 @@
           busy(true);
           announce('');
           const questionOnly = kind === 'bookmarks' && !undo && value.question !== undefined;
-          if (questionOnly) status.textContent = 'Saving…';
-          else notice('Saving…');
+          if (questionOnly) {
+            page.question.submitted = value.question;
+            page.question.result = undefined;
+            showQuestion();
+          } else notice('Saving…');
           function finish(ok) {
             page.busy = false;
-            if (!ok && questionOnly) {
-              // The draft owns its retry. A separate failed edit still owns the general warning.
-              status.textContent = page.notice || '';
+            if (questionOnly) {
+              page.question.result = !!ok;
             } else if (!ok) {
               page.failed = command;
               notice('Not saved. Check the latest rally and try again.', 'failed');
             } else {
               page.failed = null;
-              const saved = { bookmarks: questionOnly ? 'Practice question saved.' : 'Bookmarks saved.',
-                errors: 'Miss review saved.', doubles: 'Doubles note saved.', breaks: 'Break saved.' };
+              const saved = { bookmarks: 'Bookmarks saved.', errors: 'Miss review saved.', doubles: 'Doubles note saved.', breaks: 'Break saved.' };
               notice(undo ? 'Change undone.' : saved[kind], 'approved');
-              if (kind === 'bookmarks' && value.question !== undefined && page.draft?.text === value.question) delete page.draft;
-              page.undo[kind] = undo ? null : { previous, id, key, after: next[kind] };
             }
+            if (ok) page.undo[kind] = undo ? null : { previous, id, key, after: next[kind] };
             if (local === page) {
               busy(false);
-              announce(!ok && questionOnly ? 'Practice question not saved.' : page.notice);
+              if (!questionOnly) announce(page.notice);
               host.refresh();
             }
           }
@@ -10892,35 +10927,31 @@
           return host.open(rally, match, seek, notice);
         }
         const actions = { openEditor: r => open(r), goToServe: r => open(r, true) };
-        const questionFeedback = el('div');
-        const draftStatus = el('div', { role: 'status' });
-        function clearQuestion() {
-          delete page.draft;
-          questionFeedback.replaceChildren();
-          draftStatus.replaceChildren();
-        }
         const marks = {
           question: host.question,
           draft(text, saved) {
             if (page.tone === 'approved') {
-              announce('');
               status.replaceChildren();
               page.tone = null;
               page.notice = '';
             }
-            if (text === saved) clearQuestion();
-            else {
-              if (!page.draft) draftStatus.replaceChildren(reviewState('Unsaved practice question', 'pending'));
-              page.draft = { text, base: page.draft?.base ?? saved };
-            }
+            page.question ??= { base: saved };
+            page.question.draft = text;
+            showQuestion();
           },
-          restore(field, count, saved) {
-            if (!page.draft) return;
-            if (page.draft.text === saved) { clearQuestion(); return; }
-            field.value = page.draft.text;
+          restore(field, count) {
+            if (!page.question) return;
+            field.value = page.question.draft;
             count.textContent = `${field.value.length}/120`;
+            showQuestion();
           },
-          editAnnotation: (_, kind, value) => save(kind, value), undoBookmarks: () => undo('bookmarks'),
+          editAnnotation: (_, kind, value) => {
+            // A native change may fire while the old focused subtree is being removed.
+            if (value.question !== undefined && (page !== local || page.panel !== panel ||
+                questionState(page.question, savedQuestion).phase !== 'editing')) return;
+            return save(kind, value);
+          },
+          undoBookmarks: () => undo('bookmarks'),
           openEditor: (_, link) => open(match.rallies.find(r => same(link, ref(match, r)))),
           compare: (_, refs) => compare(...refs.map(link => link.intervalId))
         };
@@ -10978,19 +11009,7 @@
           if (current) show(current.id);
           const view = root.BVBookmarks.render({ ...match, canUndoBookmarks: canUndo('bookmarks') }, marks);
           view.id = 'bookmarks';
-          if (!host.editor) view.appendChild(draftStatus);
-          if (page.draft) view.appendChild(questionFeedback);
-          if (page.draft && !questionConflict()) {
-            questionFeedback.appendChild(el('p', {}, reviewState('Practice question not saved.', 'failed')));
-            const retry = button('Retry note', { icon: 'redo', onClick() {
-              return page.draft && save('bookmarks', { question: page.draft.text });
-            } });
-            retry.setAttribute('data-focus-action', 'Retry question');
-            questionFeedback.appendChild(retry);
-          } else if (page.draft) {
-            questionFeedback.appendChild(el('p', { role: 'alert' }, ['Question changed in another tab. Saved: ', match.annotations.bookmarks?.question || '(empty)']));
-            questionFeedback.appendChild(button('Use saved question', { onClick() { clearQuestion(); host.refresh(); } }));
-          }
+          if (!host.editor) view.appendChild(feedback);
           return el('div', {}, [match.rallies.length ? el('label', {}, ['Rally to bookmark', pick('Rally to bookmark', current?.id || '', show)]) : null, toggle, view]);
         });
         if (!host.editor && match.rallies.length) fold('Errors', 'pencil', () => {
@@ -11023,13 +11042,14 @@
             panel.appendChild(el('p', {}, point ? `Unsaved target for ${point.player}: ${Math.round(point.x * 100)}% from left, ${Math.round(point.y * 100)}% from net` :
               'formation' in patch ? `Unsaved formation: ${patch.formation || 'Not marked'}` : 'Target removal not saved.'));
           }
-          const retry = button(page.draft ? 'Retry other edit' : 'Retry note', { icon: 'redo', onClick() {
+          const retry = button(page.question ? 'Retry other edit' : 'Retry note', { icon: 'redo', onClick() {
             return save(failed.kind, failed.value, failed.id, failed.key, failed.remove);
           } });
           retry.setAttribute('data-focus-action', 'retry:' + (patch && 'formation' in patch ? 'formation' : failed.kind));
           panel.appendChild(retry);
         }
         panel.appendChild(comparison);
+        page.panel = panel;
         rememberFocus(panel, page);
         return panel;
       }
