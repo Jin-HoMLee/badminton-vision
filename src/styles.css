@@ -602,10 +602,24 @@ button:focus-visible, [tabindex]:focus-visible { outline: none; box-shadow: var(
 .bv-rally-timeline-scroll { position: relative; flex: 0 0 auto; width: 100%; max-width: 100%; overflow-x: scroll; overflow-y: hidden; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--ink-800); scrollbar-gutter: stable; }
 .bv-rally-timeline-scroll:focus-visible { box-shadow: var(--focus-ring); }
 .bv-rally-timeline-track { position: relative; min-width: 100%; background: repeating-linear-gradient(to right, transparent 0, transparent calc(12.5% - 1px), rgba(255,255,255,.05) calc(12.5% - 1px), rgba(255,255,255,.05) 12.5%); }
-.bv-rally-ruler { position: absolute; inset: 0 0 auto; height: 30px; border-bottom: 1px solid var(--border-hairline); }
-.bv-rally-ruler > span { position: absolute; top: 7px; transform: translateX(-50%); color: var(--text-faint); font: var(--type-mono); font-size: var(--fs-10); white-space: nowrap; }
+.bv-rally-ruler { position: absolute; inset: 0 0 auto; height: 30px; border-bottom: 1px solid var(--border-hairline); container: rally-ruler / inline-size; font: var(--type-mono); font-size: var(--fs-10); }
+.bv-rally-ruler > span { position: absolute; top: 7px; transform: translateX(-50%); color: var(--text-faint); white-space: nowrap; }
 .bv-rally-ruler > span:first-child { transform: none; }
 .bv-rally-ruler > span:last-child { transform: translateX(-100%); }
+/* The ruler spans the zoomed track. Two centered clocks need 12ch (hh:mm:ss.sss)
+   plus a gap. Next to an inward-facing endpoint, allow another half clock. */
+@container rally-ruler (width < calc(8 * (18ch + 8px))) {
+  .bv-rally-ruler > span:is(:nth-child(2), :nth-last-child(2)) { display: none; }
+}
+@container rally-ruler (width < calc(8 * (12ch + 8px))) {
+  .bv-rally-ruler > span:nth-child(even) { display: none; }
+}
+@container rally-ruler (width < calc(4 * (18ch + 8px))) {
+  .bv-rally-ruler > span:nth-child(4n+3) { display: none; }
+}
+@container rally-ruler (width < calc(2 * (18ch + 8px))) {
+  .bv-rally-ruler > span:nth-child(5) { display: none; }
+}
 /* Center the visible 2px line on the exact media second so it coincides with
    interval start/end edges that use the same percentage left. */
 .bv-rally-playhead { position: absolute; z-index: 4; top: 30px; bottom: 0; width: 12px; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; cursor: ew-resize; touch-action: none; pointer-events: auto; transform: translateX(-50%); }
