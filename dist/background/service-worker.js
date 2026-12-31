@@ -1,7 +1,9 @@
 /* global chrome, BSOProtocol */
 'use strict';
 
-importScripts('../common/protocol.js', '../state.js', '../rally-labeler.js', '../analysis.js', '../fixtures.js');
+importScripts('../common/protocol.js', '../state.js', '../rally-labeler.js', '../analysis.js', '../fixtures.js',
+  '../ui.js', '../review-tools/openings.js', '../review-tools/doubles.js', '../review-tools/errors.js',
+  '../review-tools/rally-check.js', '../review-tools/match.js');
 
 const OFFSCREEN_URL = 'offscreen/offscreen.html';
 const sessions = new Map();
@@ -402,7 +404,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 // Chrome storage has no compare-and-set. All writers of bvState share this queue;
 // a popup snapshot never owns the editor's per-video data.
-const matchFields = ['hitsByVideo', 'manualLabelsByVideo', 'labelUndoByVideo', 'sourceProvenanceByVideo',
+const matchFields = ['reviewEpochs', 'hitsByVideo', 'manualLabelsByVideo', 'labelUndoByVideo', 'sourceProvenanceByVideo',
   'rallyReviewsByVideo', 'scoresByVideo', 'rallyEstimateReceiptsByVideo', 'matchFormatsByVideo', 'openingsByVideo'];
 let writes = Promise.resolve();
 function currentOpenings(raw, key, scope) {
@@ -421,6 +423,16 @@ async function writeMatch(message) {
   const key = message.key;
   const versions = latest.matchVersions || {};
   const checks = latest.openingsByVideo?.[key] || {};
+  if (message.type === 'REVIEW_NOTE') {
+    const saved = latest.reviewNotesByVideo?.[key];
+    if (saved && saved.schema !== 1) return false;
+    const match = BVMatchTools.snapshot(latest, key, 'active');
+    const notes = BVMatchTools.update(match, message.command);
+    if (!notes) return false;
+    latest.reviewNotesByVideo = { ...latest.reviewNotesByVideo, [key]: notes };
+    await chrome.storage.local.set({ bvState: latest });
+    return true;
+  }
   if (message.type === 'CHECK_OPENING') {
     if (!key || message.version !== (versions[key] || '') || (checks[message.rally] || '') !== message.previous) return false;
     const signature = currentOpenings(latest, key, 'active')?.get(message.rally);
@@ -435,8 +447,11 @@ async function writeMatch(message) {
   // A popup can change the active video before any editor has saved the
   // legacy projection into its original video's bucket.
   const migrated = BVState.stateForVideo(latest, latest.videoKey || message.state.videoKey);
-  const next = { ...message.state, matchVersions: { ...versions } };
+  // An editor snapshot never owns notes, even if a note changed while a shot save was in flight.
+  const next = { ...message.state, matchVersions: { ...versions }, reviewNotesByVideo: latest.reviewNotesByVideo || {} };
   const edit = key && message.version;
+  if (edit && message.reviewBase && !BVMatchTools.same(message.reviewBase,
+    [latest.reviewEpochs?.[key] || '', latest.rallyReviewsByVideo?.[key] || null])) return false;
   if (edit && (message.previous !== (versions[key] || '') ||
       JSON.stringify(message.checks) !== JSON.stringify(checks))) return false;
   for (const field of matchFields) {
@@ -467,7 +482,7 @@ async function writeMatch(message) {
   return true;
 }
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
-  if (!['STORE_MATCH', 'CHECK_OPENING'].includes(message?.type)) return false;
+  if (!['STORE_MATCH', 'CHECK_OPENING', 'REVIEW_NOTE'].includes(message?.type)) return false;
   writes = writes.then(() => writeMatch(message)).then(reply, () => reply(false));
   return true;
 });

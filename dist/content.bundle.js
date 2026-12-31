@@ -8032,6 +8032,8 @@
       // source of truth is manualLabelsByVideo below.
       manualLabels: [],
       hitsByVideo: {},
+      reviewEpochs: {},
+      reviewNotesByVideo: {},
       manualLabelsByVideo: {},
       labelUndoByVideo: {},
       manualLabelsVersion: LABEL_STORE_VERSION,
@@ -8717,6 +8719,8 @@
     function initialExtensionState(overrides, options) {
       var raw = overrides || {};
       var value = Object.assign({}, defaults, raw);
+      value.reviewEpochs = Object.assign({}, raw.reviewEpochs);
+      value.reviewNotesByVideo = copyRallyReviewMap(raw.reviewNotesByVideo);
       value.panels = Object.assign({}, defaults.panels, copyPanelVisibility(raw.panels));
       value.settings = Object.assign({}, defaults.settings, copySettings(raw.settings));
       value.sourceProvenanceByVideo = copySourceProvenanceMap(raw.sourceProvenanceByVideo, options);
@@ -9466,6 +9470,1261 @@
     root.BVUI = { scoreBoard: scoreBoard, el: el, icon: icon, button: button, iconButton: iconButton, badge: badge, kbd: kbd, confidence: confidence, statusChip: statusChip, panel: panel, callout: callout, stepDots: stepDots, segmented: segmented, toggle: toggle, chip: chip, stat: stat, mixBar: mixBar, strokeFeedItem: strokeFeedItem, suggestionRow: suggestionRow, dimensionAxis: dimensionAxis, shotPicker: shotPicker, courtDiagram: courtDiagram, legend: legend, rallyRow: rallyRow, emptyState: emptyState, infoTip: infoTip };
   })(typeof globalThis !== "undefined" ? globalThis : window);
 
+/* src/review-tools/openings.js */
+  (function (root) {
+    'use strict';
+    const { el, icon, button } = root.BVUI;
+    const fields = { game: 'Scope', format: 'Format', side: 'Serving side', type: 'Serve', placement: 'Placement', reply: 'Return', third: 'Third shot' };
+
+    // Each rally pairs a groupLabels group (ms bounds) with its scoreRows row.
+    // Recheck the signature on every snapshot: a score edit need not change any shot.
+    function classify(snapshot, rally) {
+      const { group, score } = rally;
+      const opening = root.BVAnalysis.opening(group, snapshot.videoKey, snapshot.confirmations, snapshot.pendingHits);
+      const [serve, reply, third] = opening.shots;
+      const current = score?.id === group.id && score.stale === false && score.eligible === true &&
+        Math.round(score.bounds?.startSec * 1000) === group.start && Math.round(score.bounds?.endSec * 1000) === group.end;
+      const row = {
+        rally, opening, game: current ? score.game ?? null : null, format: opening.format, side: opening.side,
+        type: serve?.type || '', placement: serve?.placement || '', reply: reply?.shot || '', third: third?.shot || ''
+      };
+      if (rally.removed) row.reason = 'Removed rally';
+      else if (rally.conflict || score?.conflict) row.reason = 'Conflicting records';
+      else if (!opening.confirmed) row.reason = opening.reason;
+      else if (score && !current) row.reason = 'Check score';
+      else if (score?.result === 'let') row.reason = 'Let';
+      else if (!['A', 'B'].includes(score?.result)) row.reason = 'No result';
+      else row.won = score.result === opening.side;
+      return row;
+    }
+
+    function selectOutcomes(snapshot, filters = {}) {
+      const patterns = new Map(), excluded = [], rows = [];
+      const scope = { game: snapshot.game ?? undefined, ...snapshot.filters, ...filters };
+      for (const rally of snapshot.rallies) {
+        const row = classify(snapshot, rally);
+        if (Object.keys(fields).some(key => scope[key] !== undefined && scope[key] !== row[key])) continue;
+        rows.push(row);
+        if (row.reason) excluded.push(row);
+        if (!row.opening.signature || rally.removed || rally.conflict) continue;
+        // Match scope pools games; a blank service detail is a value, not a wildcard.
+        const key = JSON.stringify([row.format, row.side, row.type, row.placement, row.reply, row.third]);
+        if (!patterns.has(key)) patterns.set(key, { key, rows: [], matches: [], wins: 0, losses: 0, decided: 0 });
+        const pattern = patterns.get(key);
+        pattern.matches.push(row);
+        if (!row.opening.confirmed) continue;
+        pattern.rows.push(row);
+        if (!row.reason) {
+          pattern.decided++;
+          if (row.won) pattern.wins++;
+          else pattern.losses++;
+        }
+      }
+      return { rows, excluded, patterns: [...patterns.values()].filter(p => p.rows.length).sort((a, b) => b.decided - a.decided) };
+    }
+
+    function time(ms) {
+      if (!Number.isSafeInteger(ms) || ms < 0) return 'Time unknown';
+      return root.BVRallyLabeler.formatSeconds(ms / 1000);
+    }
+
+    function title(row) { return 'Rally ' + (row.rally.number ?? row.rally.group.id); }
+    function result(row) { return row.reason || (row.won ? 'Won' : 'Lost'); }
+    function controls(row, actions) {
+      if (row.rally.removed || row.rally.conflict) return null;
+      const buttons = [];
+      function add(action, label, glyph) {
+        if (action) buttons.push(button(label, { icon: glyph, ariaLabel: label + ' — ' + title(row), onClick: () => action(row.rally) }));
+      }
+      add(actions.openEditor, 'Open editor', 'pencil');
+      add(actions.bookmark, 'Bookmark', 'plus');
+      add(actions.goToServe, 'Go to serve', 'play');
+      return buttons.length ? el('div', { className: 'bo-actions' }, buttons) : null;
+    }
+
+    function contacts(row) {
+      const group = row.rally.group;
+      return group.items.map(({ record }) => ({
+        id: record.eventId, player: root.BVAnalysis.hitter(record.original), label: record.label,
+        ms: record.startSec == null ? NaN : Math.round(record.startSec * 1000)
+      }));
+    }
+
+    function pendingNotes(snapshot, row) {
+      const { start, end } = row.rally.group;
+      return (snapshot.pendingHits || []).filter(hit => hit.timeMs >= start && hit.timeMs < end)
+        .map(hit => el('div', {}, ['Pending hit at ', time(hit.timeMs)]));
+    }
+
+    // Bookmarks can compare incomplete rallies. Re-resolve both IDs against this
+    // snapshot rather than using a display number or the previous selection's data.
+    function renderComparison(snapshot, ids, actions = {}) {
+      const pair = ids.map(id => snapshot.rallies.find(r => r.group.id === id));
+      if (pair.length !== 2 || pair[0] === pair[1] || pair.some(r => !r || r.removed || r.conflict)) {
+        return el('p', { role: 'status' }, ['Choose two different available rallies.']);
+      }
+      const rows = pair.map(r => classify(snapshot, r));
+      const lists = rows.map(contacts);
+      const count = Math.max(1, ...lists.map(list => list.length));
+      const heads = rows.map(row => el('div', {}, [
+        el('strong', {}, [title(row)]), ' — ', row.reason || `${row.side} ${result(row).toLowerCase()} on serve`, controls(row, actions),
+        ...pendingNotes(snapshot, row)
+      ]));
+      const columns = lists.map((list, i) => el('ol', {
+        'aria-label': title(rows[i]) + ' shots', style: { gridRow: '2 / span ' + count, gridColumn: String(i + 1) }
+      }, Array.from({ length: count }, (_, n) => {
+        const shot = list[n];
+        return el('li', { 'data-event-id': shot?.id }, shot ? [
+          el('strong', {}, [shot.player || 'Unknown']), ' ', shot.label || 'Unlabelled',
+          el('div', { className: 'bo-clock' }, [icon('clock', 13), time(shot.ms)])
+        ] : ['No shot recorded']);
+      })));
+      return el('section', { className: 'bv-openings bo-compare', 'aria-label': 'Compare by shot number' }, [...heads, ...columns]);
+    }
+
+    function choice(label, options, value, change) {
+      const select = el('select', { 'aria-label': label, onChange: () => change(options[select.selectedIndex][0]) },
+        options.map(([key, text]) => el('option', { selected: key === value }, [text])));
+      return el('label', {}, [label, select]);
+    }
+
+    function drillDown(snapshot, pattern, actions) {
+      const rows = pattern.matches;
+      const list = el('div', { className: 'bo-list' });
+      function show(filter) {
+        const matches = rows.filter(row => filter === 'All' || (row.reason ? 'Excluded' : result(row)) === filter);
+        list.replaceChildren(...matches.map(row => {
+          const label = title(row) + ' at ' + time(row.rally.group.start);
+          const game = row.game ? 'Game ' + row.game : 'No game marked';
+          return el('div', { className: 'bo-row' }, [
+            actions.select ? button(label, { onClick: () => actions.select(row.rally) }) : el('span', {}, [label]),
+            el('span', {}, [game]), el('span', {}, [row.opening.shots.map(s => s.player).join(' → ')]),
+            el('strong', {}, [result(row)]), controls(row, actions)
+          ]);
+        }));
+      }
+      const options = ['All', ...new Set(rows.map(row => row.reason ? 'Excluded' : result(row)))];
+      show('All');
+      const content = [choice('Show rallies', options.map(v => [v, v]), 'All', show), list];
+      const decided = rows.filter(row => !row.reason);
+      if (decided.length >= 2) {
+        const first = decided.find(row => row.won) || decided[0];
+        const second = decided.find(row => row.won !== first.won) || decided[1];
+        const pair = [first, second];
+        const output = el('div', { 'aria-live': 'polite' });
+        const picks = pair.map((selected, i) => choice(i ? 'Second rally' : 'First rally',
+          decided.map(row => [row, title(row) + ' — ' + result(row)]), selected, row => {
+            pair[i] = row;
+            output.replaceChildren();
+          }));
+        const compare = button('Compare', { icon: 'layout', onClick: () => {
+          output.replaceChildren(renderComparison(snapshot, pair.map(row => row.rally.group.id), actions));
+          if (pair[0] !== pair[1]) actions.compare?.(...pair.map(row => row.rally));
+        } });
+        content.unshift(el('div', { className: 'bo-actions' }, [...picks, compare]), output);
+      }
+      return content;
+    }
+
+    function render(snapshot, actions = {}) {
+      const filters = { game: snapshot.game ?? undefined, ...snapshot.filters };
+      const all = selectOutcomes({ ...snapshot, game: null, filters: {} }).rows;
+      const output = el('div', {});
+      const status = el('div', { role: 'status' });
+      function refresh() {
+        const { patterns, excluded, rows } = selectOutcomes(snapshot, filters);
+        status.textContent = rows.length ? `${patterns.length} ${patterns.length === 1 ? 'opening' : 'openings'} across ${rows.length} ${rows.length === 1 ? 'rally' : 'rallies'}` : 'No rallies match these filters.';
+        const views = patterns.map(pattern => {
+          const { wins, losses, decided, rows } = pattern;
+          const { side, format, type, placement, reply, third } = rows[0];
+          const headline = decided ? `${wins} of ${decided} won, ${losses} lost` : 'No decided points';
+          const details = el('details', {}, [el('summary', {}, [
+            el('strong', {}, [headline]), decided > 0 && decided < 5 ? ' (small sample)' : '',
+            el('div', {}, [format + ', ' + side + ' serves: ', icon('Serve'), type || 'Type unknown', ', ', placement || 'placement unknown',
+              ' → ', icon(reply), reply, ' → ', icon(third), third]),
+            `${rows.length} confirmed, ${pattern.matches.length - decided} excluded`
+          ])]);
+          details.addEventListener('toggle', () => {
+            if (details.open && details.children.length === 1) details.append(...drillDown(snapshot, pattern, actions));
+          });
+          return details;
+        });
+        if (excluded.length) {
+          const counts = new Map();
+          for (const row of excluded) {
+            const reason = row.reason.startsWith('Label the hit at ') ? 'Pending hit' : row.reason;
+            counts.set(reason, (counts.get(reason) || 0) + 1);
+          }
+          views.push(el('details', {}, [el('summary', {}, [`All exclusions (${excluded.length}): `,
+            [...counts].map(([reason, n]) => `${reason} (${n})`).join(', ')]),
+            ...excluded.map(row => el('div', { className: 'bo-row' }, [el('strong', {}, [title(row)]), row.reason, controls(row, actions)]))]));
+        }
+        output.replaceChildren(...views);
+      }
+      const filterControls = [];
+      for (const [key, label] of Object.entries(fields)) {
+        const values = [...new Set(all.map(row => row[key]))];
+        if (filters[key] !== undefined && !values.includes(filters[key])) values.push(filters[key]);
+        if (values.length < 2 && filters[key] === undefined && (key !== 'game' || !values[0])) continue;
+        const options = values.map(value => [value, key === 'game' ? value ? 'Game ' + value : 'No game marked' : value || 'Not marked']);
+        options.unshift([undefined, key === 'game' ? 'Match' : 'All']);
+        filterControls.push(choice(label, options, filters[key], value => {
+          filters[key] = value;
+          refresh();
+          actions.filter?.({ ...filters });
+        }));
+      }
+      refresh();
+      return el('section', { className: 'bv-openings', 'aria-label': 'Opening outcomes' }, [
+        el('h3', {}, [icon('racket'), ' Points won on serve']),
+        el('div', { className: 'bo-filters' }, filterControls), status, output
+      ]);
+    }
+
+    root.BVOpenings = { selectOutcomes, renderComparison, render };
+  })(globalThis);
+
+/* src/review-tools/doubles.js */
+  (function (root) {
+    "use strict";
+
+    const roles = { partner: "Partner", server: "Server", unknown: "Unknown hitter" };
+    const formations = { "front-back": "Front and back", "side-by-side": "Side by side", unsure: "Not sure" };
+
+    function teammate(id) {
+      return typeof id === "string" && /^[AB][12]$/.test(id) ? id[0] + (id[1] === "1" ? "2" : "1") : null;
+    }
+
+    // Openings owns filters and results. Its excluded unknown hitters can be
+    // supplied separately because they cannot normally pass opening confirmation.
+    function split(snapshot) {
+      const groups = { partner: [], server: [], unknown: [] };
+      function add(row, excluded) {
+        if (row.format !== "Doubles") return;
+        const server = row.shots[0]?.player;
+        const hitter = row.shots[2]?.player;
+        let role = "unknown";
+        if (!excluded && teammate(server) && server[0] === row.side) {
+          if (hitter === server) role = "server";
+          if (hitter === teammate(server)) role = "partner";
+        }
+        groups[role].push(row);
+      }
+      snapshot.eligibleOpenings.forEach(row => add(row, false));
+      (snapshot.unknownHitters || []).forEach(row => add(row, true));
+      return Object.entries(groups).filter(([, rows]) => rows.length).map(([role, rows]) => ({
+        role, rows, wins: role === "unknown" ? null : rows.filter(row => row.servingWon).length
+      }));
+    }
+
+    // A new save version guards writes, not reads: unrelated saves must not
+    // orphan notes. Compare the effective interval and opening instead of its number.
+    function reference(snapshot, row) {
+      const shots = row.shots.slice(0, 3);
+      if (shots.length !== 3 || new Set(shots.map(s => s.id)).size !== 3 || shots.some(s => !s.id)) return null;
+      return { videoKey: snapshot.videoKey, reviewId: snapshot.reviewId, rallyId: row.rallyId,
+        startMs: row.startMs, endMs: row.endMs,
+        opening: JSON.stringify(shots.map(s => [s.id, s.player, s.shot, s.start, s.end, s.type, s.placement])) };
+    }
+
+    function annotation(snapshot, row) {
+      const ref = reference(snapshot, row);
+      const note = snapshot.annotations?.doubles?.[row.rallyId];
+      if (!ref || !note || !Object.keys(ref).every(key => note.ref?.[key] === ref[key])) return null;
+      const target = note.suggestedTarget;
+      return {
+        formation: Object.hasOwn(formations, note.formation) ? note.formation : null,
+        suggestedTarget: target && target.player === teammate(row.shots[2].player) &&
+          [target.x, target.y].every(n => Number.isFinite(n) && n >= 0 && n <= 1) ? target : null
+      };
+    }
+
+    const clamp = n => Math.max(0, Math.min(1, n));
+    // Half-court fractions from the serving pair's perspective, facing the net:
+    // x runs left to right, y from net to baseline, regardless of camera end.
+    function courtPoint(rect, x, y) {
+      return { x: clamp((x - rect.left) / rect.width), y: clamp((y - rect.top) / rect.height) };
+    }
+
+    function targetEditor(ui, player, name, initial, edit) {
+      const el = ui.el;
+      const court = ui.courtDiagram();
+      // Crop BVUI's padded 6.10 x 13.40 m diagram at its net and doubles lines.
+      court.setAttribute("viewBox", "0.55 7.25 6.1 6.7");
+      court.setAttribute("aria-hidden", "true");
+      const marker = el("span", { className: "bv-doubles-marker", "aria-hidden": true });
+      const pad = el("button", { type: "button", className: "bv-doubles-pad" }, [court, marker]);
+      const status = el("output");
+      const clear = ui.button("Clear target", { icon: "x", onClick() { commit(null); pad.focus(); } });
+      let saved = initial, pointer = null;
+      function paint(point) {
+        marker.hidden = !point;
+        if (point) {
+          marker.style.left = point.x * 100 + "%";
+          marker.style.top = point.y * 100 + "%";
+        }
+      }
+      function show() {
+        paint(saved);
+        clear.disabled = !saved;
+        status.textContent = saved ? `${Math.round(saved.x * 100)}% from left, ${Math.round(saved.y * 100)}% from net` : "No target";
+        pad.setAttribute("aria-label", `Suggested target for ${name}. ${status.textContent}. Enter to centre, arrows to move, Delete to clear.`);
+      }
+      function commit(point) {
+        saved = point ? { player, x: point.x, y: point.y } : null;
+        show();
+        edit({ suggestedTarget: saved });
+      }
+      const position = e => courtPoint(pad.getBoundingClientRect(), e.clientX, e.clientY);
+      pad.onpointerdown = e => {
+        if (pointer !== null || e.button !== 0) return;
+        pad.setPointerCapture(e.pointerId);
+        pointer = e.pointerId;
+        paint(position(e));
+      };
+      pad.onpointermove = e => { if (pointer === e.pointerId) paint(position(e)); };
+      pad.onpointerup = e => {
+        if (pointer !== e.pointerId) return;
+        pointer = null;
+        commit(position(e));
+      };
+      pad.onpointercancel = pad.onlostpointercapture = e => {
+        if (pointer !== e.pointerId) return;
+        pointer = null;
+        paint(saved);
+      };
+      pad.onclick = e => { if (e.detail === 0) commit({ x: .5, y: .5 }); };
+      pad.onkeydown = e => {
+        const delta = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+        if (!delta && e.key !== "Delete" && e.key !== "Backspace") return;
+        e.preventDefault();
+        e.stopPropagation();
+        const { x, y } = saved || { x: .5, y: .5 };
+        commit(delta ? { x: clamp(x + delta[0] / 20), y: clamp(y + delta[1] / 20) } : null);
+      };
+      show();
+      return el("div", { className: "bv-doubles-target" }, [pad, el("div", {}, [
+        el("strong", {}, [ui.icon("crosshair", 16), ` Suggested cover for ${name}`]),
+        el("p", {}, ["Serving pair facing the net at the top. Tap, drag or use arrow keys. This is a suggestion, not a tracked position."]), status, clear
+      ])]);
+    }
+
+    function render(snapshot, actions) {
+      const groups = split(snapshot);
+      if (!groups.length) return null;
+      const ui = root.BVUI, el = ui.el;
+      const name = id => snapshot.playerNames?.[id] || id;
+      const heading = el("summary", {}, [ui.icon("racket", 16), " Doubles: who played the third shot?"]);
+      const filters = el("div", { className: "bv-doubles-filters" });
+      const detail = el("div", { className: "bv-doubles-detail" });
+      const view = el("details", { className: "bv-doubles" }, [heading, filters, detail]);
+      const selected = groups.find(g => g.rows.some(r => r.rallyId === snapshot.selectedRallyId));
+      view.open = !!snapshot.doublesOpen;
+
+      function picker(label, rows, current, onChange) {
+        const select = el("select", { "aria-label": label }, rows.map(row => el("option", { value: row.rallyId }, [
+          `Rally ${row.number} · ${row.shots[2]?.shot || "Third shot"}${typeof row.servingWon === "boolean" ? row.servingWon ? " · Won" : " · Lost" : ""}`
+        ])));
+        select.value = current.rallyId;
+        select.onchange = () => onChange(rows.find(r => String(r.rallyId) === select.value));
+        return el("label", {}, [label, select]);
+      }
+
+      function inspect(group, notify) {
+        const row = group.current;
+        filters.childNodes.forEach((button, i) => button.setAttribute("aria-pressed", String(group === groups[i])));
+        const point = picker("Rally", group.rows, row, next => {
+          group.current = next;
+          inspect(group, true);
+          detail.querySelector("select").focus();
+        });
+        detail.replaceChildren(point);
+        if (group.role === "unknown") {
+          detail.append(el("p", {}, ["Check the hitters before comparing this rally."]));
+        } else {
+          const server = row.shots[0].player, hitter = row.shots[2].player, other = teammate(hitter);
+          detail.append(el("strong", {}, [`${name(server)} served. ${name(hitter)} played shot three.`]));
+          const opposite = groups.find(g => g.role !== group.role && g.role !== "unknown");
+          if (opposite) {
+            detail.append(el("div", { className: "bv-doubles-pair" }, [
+              picker(`Compare with ${roles[opposite.role].toLowerCase()}`, opposite.rows, opposite.current, next => { opposite.current = next; }),
+              ui.button("Compare", { icon: "layout", onClick: () => actions.compare(row.rallyId, opposite.current.rallyId) })
+            ]));
+          }
+          const ref = reference(snapshot, row);
+          if (ref) {
+            const note = annotation(snapshot, row);
+            const edit = patch => actions.annotate({ ref, version: snapshot.version, patch });
+            const formation = el("select", { onChange: e => edit({ formation: e.target.value || null }) }, [
+              el("option", { value: "" }, ["Not marked"]),
+              ...Object.entries(formations).map(([value, text]) => el("option", { value }, [text]))
+            ]);
+            formation.value = note?.formation || "";
+            detail.append(el("label", {}, ["Formation you saw at shot three", formation]),
+              targetEditor(ui, other, name(other), note?.suggestedTarget, edit));
+          }
+        }
+        if (notify) actions.select(row.rallyId);
+      }
+      groups.forEach(group => {
+        const { role, wins, rows } = group;
+        group.current = rows.find(row => row.rallyId === snapshot.selectedRallyId) || rows[0];
+        const count = wins === null ? `${rows.length} excluded` : `${wins}/${rows.length} won`;
+        filters.append(ui.button(`${roles[role]} · ${count}`, { onClick: () => inspect(group, true) }));
+      });
+      inspect(selected || groups[0], false);
+      return view;
+    }
+
+    root.BVDoubles = { split, reference, annotation, courtPoint, render };
+  })(globalThis);
+
+/* src/review-tools/bookmarks.js */
+  (function (root) {
+    'use strict';
+
+    const limit = 3;
+    const questionLimit = 120;
+
+    // reviewId identifies a review incarnation, not its mutable write version.
+    // The host checks the context again at dispatch and before committing an edit.
+    function context(snapshot) {
+      const { videoKey, reviewId, version } = snapshot;
+      return { videoKey, reviewId, version };
+    }
+
+    function reference(snapshot, rally) {
+      const { intervalId, startMs, endMs } = rally;
+      return { reviewId: snapshot.reviewId, intervalId, startMs, endMs };
+    }
+
+    function sameReference(a, b) {
+      return a.reviewId === b.reviewId && a.intervalId === b.intervalId &&
+        a.startMs === b.startMs && a.endMs === b.endMs;
+    }
+
+    function project(snapshot) {
+      const saved = snapshot.annotations?.bookmarks;
+      const list = saved && saved.videoKey === snapshot.videoKey ? saved : { items: [], question: '' };
+      const rows = list.items.map(ref => {
+        const rally = snapshot.rallies.find(r => r.intervalId === ref.intervalId);
+        if (!rally) return { ref, status: 'missing' };
+        if (!snapshot.reviewId || !sameReference(ref, reference(snapshot, rally))) return { ref, status: 'stale' };
+        const incomplete = rally.complete !== true || rally.pendingHits?.length > 0;
+        return { ref, rally, status: incomplete ? 'incomplete' : 'current' };
+      });
+      return { rows, question: list.question || '' };
+    }
+
+    function name(rally) {
+      return `Rally ${rally.number}`;
+    }
+
+    function time(ms) {
+      return root.BVRallyLabeler.formatSeconds(ms / 1000).replace(/\.000$/, '');
+    }
+
+    function edit(snapshot, actions, change) {
+      actions.editAnnotation(context(snapshot), 'bookmarks', change);
+    }
+
+    // Mount beside a rally in either host view. A stale ID is not a toggle for its replacement.
+    function renderToggle(snapshot, actions, intervalId) {
+      const ui = root.BVUI;
+      const rally = snapshot.rallies.find(r => r.intervalId === intervalId);
+      if (!rally || !snapshot.reviewId) return null;
+      const { rows } = project(snapshot);
+      const existing = rows.find(row => row.ref.intervalId === intervalId);
+      const feedback = ui.el('span', { role: 'status' });
+      const button = ui.button(existing?.rally ? 'Remove bookmark' : 'Bookmark', {
+        size: 'sm', icon: existing?.rally ? 'check' : 'plus',
+        ariaLabel: existing?.rally ? `Remove bookmark for ${name(rally)}` : `Bookmark ${name(rally)}`,
+        onClick() {
+          if (existing && !existing.rally) {
+            feedback.textContent = 'Reconnect the old bookmark in Bookmarks first.';
+          } else if (!existing && rows.length >= limit) {
+            feedback.textContent = 'Three rallies bookmarked. Remove one to make room.';
+          } else {
+            const items = rows.filter(row => row !== existing).map(row => row.ref);
+            if (!existing) items.push(reference(snapshot, rally));
+            edit(snapshot, actions, { items });
+          }
+        }
+      });
+      return ui.el('span', { className: 'bv-bookmark-toggle' }, [button, feedback]);
+    }
+
+    function reconnect(snapshot, rows, row, replace) {
+      const { el, button } = root.BVUI;
+      const candidates = snapshot.rallies.filter(rally => !rows.some(other =>
+        other !== row && other.ref.intervalId === rally.intervalId));
+      if (!snapshot.reviewId || !candidates.length) return null;
+      const picker = el('select', { 'aria-label': `New rally for bookmark at ${time(row.ref.startMs)}` }, [
+        el('option', { value: '' }, 'Choose rally'),
+        ...candidates.map(rally => el('option', { value: rally.intervalId }, `${name(rally)} at ${time(rally.startMs)}`))
+      ]);
+      const connect = button('Reconnect', { size: 'sm', disabled: true, onClick() {
+        const rally = candidates.find(r => r.intervalId === picker.value);
+        if (rally) replace(rows.map(other => other === row ? reference(snapshot, rally) : other.ref));
+      } });
+      picker.addEventListener('change', () => { connect.disabled = !picker.value; });
+      return el('div', { className: 'bv-mark-line' }, [picker, connect]);
+    }
+
+    function comparison(snapshot, actions, rows) {
+      const { el, button } = root.BVUI;
+      const available = rows.filter(row => row.rally);
+      if (available.length < 2) return null;
+      const pairs = available.flatMap((first, i) => available.slice(i + 1).map(second =>
+        button(`${first.rally.number} and ${second.rally.number}`, {
+          size: 'sm', ariaLabel: `Compare ${name(first.rally)} and ${name(second.rally)}`,
+          onClick: () => actions.compare(context(snapshot), [first.ref, second.ref])
+        })));
+      return el('div', { className: 'bv-mark-line' }, ['Compare rallies', ...pairs]);
+    }
+
+    function render(snapshot, actions) {
+      const { el, button, iconButton, icon } = root.BVUI;
+      const { rows, question } = project(snapshot);
+      const replace = items => edit(snapshot, actions, { items });
+      function move(row, delta) {
+        const items = rows.map(other => other.ref);
+        const index = items.indexOf(row.ref);
+        items.splice(index, 1);
+        items.splice(index + delta, 0, row.ref);
+        replace(items);
+      }
+      function entry(row, index) {
+        const { ref, rally, status } = row;
+        const stamp = time(ref.startMs);
+        const label = rally ? name(rally) : `Bookmark at ${stamp}`;
+        const result = rally?.scoreValid && rally.result ? rally.result : 'Result unknown';
+        return el('li', {}, [
+          el('div', { className: 'bv-mark-line' }, [
+            rally && el('strong', {}, label), icon('clock', 14), el('span', {}, stamp),
+            rally ? result : status === 'missing' ? 'Rally missing' : 'Rally changed',
+            status === 'incomplete' && el('strong', {}, 'Incomplete')
+          ]),
+          !rally && reconnect(snapshot, rows, row, replace),
+          el('div', { className: 'bv-mark-line' }, [
+            rally && button('Open editor', { size: 'sm', icon: 'pencil', ariaLabel: `Open editor for ${label}`,
+              onClick: () => actions.openEditor(context(snapshot), ref) }),
+            index > 0 && iconButton('chevron-up', `Move ${label} up`, { onClick: () => move(row, -1) }),
+            index < rows.length - 1 && iconButton('chevron-down', `Move ${label} down`, { onClick: () => move(row, 1) }),
+            iconButton('x', `Remove ${label}`, { onClick: () => replace(rows.filter(r => r !== row).map(r => r.ref)) })
+          ])
+        ]);
+      }
+      const count = el('span', {}, `${question.length}/${questionLimit}`);
+      const field = el('textarea', { rows: 2, maxlength: questionLimit, spellcheck: 'false' });
+      field.value = question;
+      field.addEventListener('input', () => { count.textContent = `${field.value.length}/${questionLimit}`; });
+      field.addEventListener('change', () => {
+        if (field.value !== question && field.value.length <= questionLimit) edit(snapshot, actions, { question: field.value });
+      });
+      return el('section', { className: 'bv-bookmarks', 'aria-label': 'Bookmarks' }, [
+        el('div', { className: 'bv-mark-line' }, [icon('list'), el('strong', {}, 'Bookmarks'), `${rows.length} of ${limit}`, el('span', {}, 'Private')]),
+        el('label', {}, [el('span', { className: 'bv-mark-line' }, ['Practice question (optional)', count]), field]),
+        rows.length ? el('ol', {}, rows.map(entry)) : 'Bookmark a rally in the match to review it here.',
+        comparison(snapshot, actions, rows),
+        el('div', { className: 'bv-mark-line' }, [
+          snapshot.canUndoBookmarks && button('Undo', { size: 'sm', icon: 'undo', onClick: () => actions.undoBookmarks(context(snapshot)) }),
+          rows.length > 0 && button('Clear bookmarks', { size: 'sm', variant: 'ghost', onClick: () => replace([]) })
+        ])
+      ]);
+    }
+
+    root.BVBookmarks = { render, renderToggle, project };
+  })(globalThis);
+
+/* src/review-tools/errors.js */
+  (function (root) {
+    "use strict";
+
+    const calls = { unsure: "Not sure", unforced: "Unforced", forced: "Forced" };
+    const known = value => typeof value === "string" && value.trim() !== "";
+    const side = value => value === "A" || value === "B";
+    const matches = (saved, current) => saved && Object.keys(current).every(key => saved[key] === current[key]);
+
+    // The host normalizes reviewed intervals and current score rows. Review identity
+    // changes on replacement, not on each edit to a private annotation.
+    function identity(snapshot, rally) {
+      const { videoKey, reviewId } = snapshot;
+      const { id: rallyId, startMs, endMs, result } = rally;
+      return { videoKey, reviewId, rallyId, startMs, endMs, result };
+    }
+
+    function reference({ eventId, timeMs, side, hitter, label }) {
+      return { eventId, timeMs, side, hitter, label };
+    }
+
+    function evidence(rally) {
+      const shots = rally.shots || [];
+      const seen = new Set(), ambiguous = new Set();
+      // Pending contacts can make a timestamp ambiguous but cannot supply a label.
+      for (const shot of shots.concat(rally.pendingHits || [])) {
+        for (const key of [shot.eventId, shot.timeMs]) {
+          if (seen.has(key)) ambiguous.add(key);
+          seen.add(key);
+        }
+      }
+      // Hitter codes are canonical across changes of ends; display names are not identities.
+      return shots.map((shot, i) => ({ ...reference(shot), number: i + 1, valid: shot.valid }))
+        .filter(s => s.valid === true && known(s.eventId) && !ambiguous.has(s.eventId) &&
+          Number.isSafeInteger(s.timeMs) && !ambiguous.has(s.timeMs) && s.timeMs >= rally.startMs &&
+          s.timeMs < rally.endMs && side(s.side) && known(s.hitter) &&
+          s.hitter === root.BVAnalysis.hitter({ player: s.hitter }) && s.hitter[0] === s.side &&
+          root.BVAnalysis.families.includes(s.label));
+    }
+
+    function inspect(snapshot, rally) {
+      const key = identity(snapshot, rally);
+      const saved = rally.annotations?.error;
+      const eligible = [key.videoKey, key.reviewId, key.rallyId].every(known) &&
+        Number.isSafeInteger(key.startMs) && key.startMs >= 0 && Number.isSafeInteger(key.endMs) &&
+        key.endMs > key.startMs && rally.reviewed === true && rally.scoreValid === true && side(key.result);
+      const canClear = eligible && Boolean(matches(saved, { videoKey: key.videoKey, reviewId: key.reviewId, rallyId: key.rallyId }));
+      const shots = eligible ? evidence(rally) : [];
+      const choices = shots.filter(s => s.side !== key.result);
+      const miss = matches(saved, key) ? choices.find(s => matches(saved.miss, reference(s))) : undefined;
+      const call = miss && Object.hasOwn(calls, saved.call) ? saved.call : null;
+      const opponents = miss && call === "forced" ? shots.filter(s =>
+        s.side === key.result && s.hitter.length === miss.hitter.length && s.timeMs < miss.timeMs) : [];
+      const pressure = opponents.find(s => matches(saved.pressure, reference(s)));
+      const stale = Boolean(saved && (!miss || (saved.pressure && !pressure) || (saved.call != null && !call)));
+      return { key, eligible, canClear, choices, miss, call, opponents, pressure, stale };
+    }
+
+    function select(snapshot) {
+      const counts = { forced: 0, unforced: 0, unsure: 0, unreviewed: 0 };
+      const rows = snapshot.rallies.map(rally => inspect(snapshot, rally));
+      for (const row of rows) {
+        if (row.miss) counts[row.call || "unreviewed"]++;
+      }
+      const index = rows.findIndex(row => row.key.rallyId === snapshot.rallyId);
+      const next = rows.slice(index + 1).concat(rows.slice(0, Math.max(0, index)))
+        .find(row => row.miss && !row.call);
+      return { current: rows[index], counts, next: next?.key };
+    }
+
+    // The host checks snapshot version and evidence before applying a proposal.
+    // Undefined rejects the edit; null removes just the error annotation, never a shot or the point result.
+    function edit(snapshot, change) {
+      const rally = snapshot.rallies.find(r => r.id === snapshot.rallyId);
+      if (!rally) return;
+      const row = inspect(snapshot, rally);
+      if (!row.eligible) return;
+      if (change.type === "clear") return row.canClear ? null : undefined;
+      if (change.type === "miss") {
+        const shot = row.choices.find(s => s.eventId === change.eventId);
+        if (shot) return { ...row.key, miss: reference(shot), call: null, pressure: null };
+        return;
+      }
+      if (!row.miss) return;
+      const note = { ...row.key, miss: reference(row.miss), call: row.call, pressure: null };
+      if (change.type === "call" && Object.hasOwn(calls, change.call)) {
+        return { ...note, call: change.call, pressure: change.call === "forced" && row.pressure ? reference(row.pressure) : null };
+      }
+      if (change.type === "pressure" && row.call === "forced") {
+        if (change.eventId === null) return note;
+        const shot = row.opponents.find(s => s.eventId === change.eventId);
+        if (shot) return { ...note, pressure: reference(shot) };
+      }
+    }
+
+    function describe(shot) {
+      const ms = shot.timeMs;
+      const minutes = String(Math.floor(ms / 60000)).padStart(2, "0");
+      const seconds = ((ms % 60000) / 1000).toFixed(3).padStart(6, "0");
+      return `Shot ${shot.number}  ${shot.hitter} ${shot.label}  ${minutes}:${seconds}`;
+    }
+
+    function render(snapshot, actions) {
+      const { el, button } = root.BVUI;
+      const { current: row, counts, next } = select(snapshot);
+      const group = (...children) => el("div", { className: "bv-errors-row" }, children);
+      const view = el("section", { className: "bv-errors", "aria-label": "Errors" });
+      const save = change => {
+        const value = edit(snapshot, change);
+        if (value !== undefined) actions.setError(row.key, value);
+      };
+      const rally = snapshot.rallies.find(r => r.id === snapshot.rallyId);
+      if (row?.stale) view.append(el("strong", { role: "status" }, "The rally or its shots changed. Check the miss and pressure shot again."));
+      if (!row?.eligible) {
+        view.append("Choose a reviewed rally with a confirmed winner.");
+      } else {
+        view.append(group(el("strong", {}, `Rally ${rally.number}`), `Side ${row.key.result} won`));
+        if (row.canClear && !row.miss) {
+          view.append(button("Remove miss", { variant: "ghost", onClick: () => save({ type: "clear" }) }));
+        }
+        if (!row.choices.length) view.append("No confirmed shot to mark as a miss.");
+        else {
+          const picker = el("select", { "aria-label": "Which shot was missed?", onChange: event => {
+            const eventId = event.target.value;
+            save(eventId ? { type: "miss", eventId } : { type: "clear" });
+          } }, [el("option", { value: "" }, row.miss ? "Remove miss" : "Mark a miss…"),
+            ...row.choices.map(s => el("option", { value: s.eventId, selected: s === row.miss }, describe(s)))]);
+          view.append(el("label", {}, ["Which shot was missed?", picker]));
+        }
+        if (row.miss) {
+          view.append(group(...Object.entries(calls).map(([call, label]) => button(label, {
+            pressed: call === row.call, onClick: () => save({ type: "call", call })
+          }))));
+          if (row.call === "forced") {
+            view.append(row.opponents.length ? "Pressure shot (optional)" : "No earlier opponent shot confirmed.");
+            if (row.opponents.length > 3) {
+              view.append(el("select", { "aria-label": "Pressure shot", onChange: event =>
+                save({ type: "pressure", eventId: event.target.value || null })
+              }, [el("option", { value: "" }, row.pressure ? "Remove pressure shot" : "Choose a shot…"),
+                ...row.opponents.map(s => el("option", { value: s.eventId, selected: s === row.pressure }, describe(s)))]));
+            } else {
+              for (const shot of row.opponents) {
+                const linked = shot === row.pressure;
+                view.append(button(describe(shot), { icon: shot.label, pressed: linked,
+                  onClick: () => save({ type: "pressure", eventId: linked ? null : shot.eventId }) }));
+              }
+            }
+            if (row.pressure) view.append(button("Select pressure shot", { icon: "crosshair", variant: "ghost",
+              onClick: () => actions.selectShot(row.key, row.pressure.eventId) }));
+          }
+        }
+      }
+      const totals = group(...Object.entries({ ...calls, unreviewed: "Not reviewed" }).map(([key, label]) =>
+        el("span", {}, [label + " ", el("b", {}, counts[key])])));
+      totals.setAttribute("role", "status");
+      view.append(totals, group(
+        next && button("Next unreviewed miss", { iconRight: "arrow-right", variant: "primary", onClick: () => actions.selectRally(next) }),
+        snapshot.canUndoError && button("Undo", { icon: "undo", onClick: () => actions.undoError() })
+      ));
+      return view;
+    }
+
+    root.BVReviewErrors = { select, edit, render };
+  })(globalThis);
+
+/* src/review-tools/rally-check.js */
+  (function (root) {
+    "use strict";
+
+    // Review prompts, not detection thresholds. One second catches a nearby stroke
+    // but can include a practice swing. Twelve seconds also catches ordinary pauses
+    // between points; shorter gaps without an edge hit deliberately stay quiet.
+    const EDGE_MS = 1000;
+    const GAP_MS = 12000;
+    const id = value => typeof value === "string" && value.trim().length > 0;
+    const range = ({ startMs, endMs }) => ({ startMs, endMs });
+    const valid = value => value && Number.isSafeInteger(value.startMs) && Number.isSafeInteger(value.endMs) &&
+      value.startMs >= 0 && value.startMs < value.endMs;
+    const within = (value, outer) => valid(value) && value.startMs >= outer.startMs && value.endMs <= outer.endMs;
+    const byTime = (a, b) => a.atMs - b.atMs;
+
+    // The host supplies saved effective (not preview) bounds for all active rallies,
+    // including pending ones. shots and pendingHits are disjoint saved event lists.
+    function inspect(snapshot) {
+      if (!snapshot) return null;
+      const { videoKey, reviewId, version, window, rallies, shots, pendingHits, breaks = [] } = snapshot;
+      if (!id(videoKey) || !id(reviewId) || typeof version !== "string" || !valid(window) ||
+          ![rallies, shots, pendingHits, breaks].every(Array.isArray)) return null;
+      const rows = rallies.slice().sort((a, b) => a?.startMs - b?.startMs);
+      const ids = new Set();
+      for (const [i, row] of rows.entries()) {
+        if (!within(row, window) || !id(row.id) || ids.has(row.id) || rows[i - 1]?.endMs > row.startMs) return null;
+        ids.add(row.id);
+      }
+      const events = new Set();
+      const hits = [];
+      for (const hit of [...shots, ...pendingHits]) {
+        if (!id(hit?.eventId)) continue;
+        if (events.has(hit.eventId)) return null;
+        events.add(hit.eventId);
+        if (!Number.isSafeInteger(hit.atMs) ||
+            hit.atMs < window.startMs || hit.atMs >= window.endMs) continue;
+        if (hit.rallyId == null) hits.push({ eventId: hit.eventId, atMs: hit.atMs, label: hit.label || "Unlabelled hit" });
+      }
+      hits.sort(byTime);
+      const checks = [];
+      let cursor = 0;
+      // As in BVAnalysis.groupLabels, a shared endpoint belongs to the later row.
+      for (let i = 0; i <= rows.length; i++) {
+        const left = rows[i - 1], right = rows[i];
+        const startMs = left?.endMs ?? window.startMs, endMs = right?.startMs ?? window.endMs;
+        const nearby = [], before = [], after = [];
+        while (cursor < hits.length && hits[cursor].atMs < endMs) {
+          const hit = hits[cursor++];
+          if (hit.atMs < startMs) continue;
+          nearby.push(hit);
+          const toStart = endMs - hit.atMs, fromEnd = hit.atMs - startMs;
+          // Attribute a hit only once in a short gap. A serve is never evidence
+          // that the previous point's finish was cut off.
+          const serve = hit.label === "Serve";
+          if (right && toStart <= EDGE_MS && (serve || !left || toStart <= fromEnd)) before.push(hit);
+          else if (left && !serve && fromEnd <= EDGE_MS) after.push(hit);
+        }
+        function edge(row, kind, evidence) {
+          if (!evidence.length) return;
+          checks.push({ kind, rallyId: row.id, saved: range(row), hits: evidence });
+        }
+        edge(left, "end", after);
+        if (left && right && endMs - startMs >= GAP_MS) {
+          const gap = { videoKey, reviewId, leftId: left.id, rightId: right.id, startMs, endMs };
+          if (!breaks.some(mark => Object.keys(gap).every(key => mark?.[key] === gap[key]))) {
+            checks.push({ kind: "gap", gap, hits: nearby });
+          }
+        }
+        edge(right, "start", before);
+      }
+      return checks;
+    }
+
+    // Keep the ticket from preview start through save. The serialized editor writer
+    // still has to compare its version and evidence at commit, not just at click.
+    function ticketFor(snapshot, check) {
+      const { videoKey, reviewId, version } = snapshot;
+      return { videoKey, reviewId, version, check };
+    }
+
+    function request(snapshot, ticket, type, bounds, fields) {
+      if (!snapshot || !ticket || snapshot.videoKey !== ticket.videoKey || snapshot.reviewId !== ticket.reviewId || snapshot.version !== ticket.version) return null;
+      const expected = JSON.stringify(ticket.check);
+      const check = inspect(snapshot)?.find(item => JSON.stringify(item) === expected);
+      if (!check) return null;
+      const action = { type, ...ticketFor(snapshot, check) };
+      if (type === "select") return action;
+      if (check.kind === "gap") {
+        if (type === "markBreak") return action;
+        if (type !== "addPending" || !within(bounds, check.gap)) return null;
+        return { ...action, bounds: range(bounds), status: "pending" };
+      }
+      if (type === "preview") return action;
+      if (!["adjust", "save"].includes(type) || !within(bounds, snapshot.window)) return null;
+      if (snapshot.rallies.some(row => row.id !== check.rallyId && row.startMs < bounds.endMs && bounds.startMs < row.endMs)) return null;
+      if (type === "save") {
+        if (bounds.startMs === check.saved.startMs && bounds.endMs === check.saved.endMs) return null;
+        if (!fields) return null;
+        const { comment, verifier, verifiedAt } = fields;
+        action.evidence = { comment, verifier, verifiedAt };
+        if (root.BVRallyLabeler.missingMetadataFields(action.evidence).length) return null;
+      }
+      return { ...action, bounds: range(bounds), recheckOpening: true, recheckResult: true };
+    }
+
+    // The host retains the exact accepted preview action as activePreview(). A
+    // separate hit save can change the version without replacing this draft. Only
+    // discarding that same draft may bypass the saved evidence and version guard.
+    function timeline(ticket, actions) {
+      let closed = false;
+      function send(type, bounds, fields) {
+        if (closed || actions.activePreview() !== ticket) return false;
+        const current = actions.current();
+        if (current?.videoKey !== ticket.videoKey || current.reviewId !== ticket.reviewId) return false;
+        const action = type === "cancel" ? { type, ...ticketFor(ticket, ticket.check) } : request(current, ticket, type, bounds, fields);
+        if (!action || actions.dispatch(action) === false) return false;
+        if (type === "cancel" || type === "save") closed = true;
+        return true;
+      }
+      return {
+        adjust: bounds => send("adjust", bounds),
+        nudge(bounds, edge, deltaMs) {
+          if (!valid(bounds) || !["start", "end"].includes(edge) || ![-100, 100].includes(deltaMs)) return false;
+          const key = edge + "Ms";
+          return send("adjust", { ...bounds, [key]: bounds[key] + deltaMs });
+        },
+        cancel: () => send("cancel"),
+        save: (bounds, fields) => send("save", bounds, fields)
+      };
+    }
+
+    // History is match-scoped rather than warning-scoped: saving can remove the
+    // selected warning. Bind the editor toolbar to the new snapshot after each edit.
+    function history(snapshot, actions) {
+      const { videoKey, reviewId, version } = snapshot;
+      function send(type) {
+        const current = actions.current();
+        if (!current || current.videoKey !== videoKey || current.reviewId !== reviewId || current.version !== version) return false;
+        return actions.dispatch({ type, videoKey, reviewId, version }) !== false;
+      }
+      return { undo: () => send("undo"), redo: () => send("redo") };
+    }
+
+    function clock(ms) {
+      return root.BVRallyLabeler.formatSeconds(ms / 1000).replace(/0{1,2}$/, "");
+    }
+
+    // actions.current reads the latest saved snapshot. actions.dispatch selects
+    // without seeking or opens the existing timeline with the ticket above. Its
+    // drag, keyboard and 0.1 s controls pass proposed bounds through request;
+    // cancel, undo and redo remain available there even after a warning disappears.
+    function render(snapshot, actions) {
+      const ui = root.BVUI;
+      const checks = inspect(snapshot);
+      const panel = ui.el("section", { className: "bv-rally-check", "aria-label": "Rally check" });
+      const status = ui.el("div", { role: "status" });
+      if (!checks?.length) {
+        status.textContent = checks ? "No cuts or gaps flagged." : "Check rally times and shot records on the timeline.";
+        panel.appendChild(status);
+        return panel;
+      }
+      const key = check => JSON.stringify(check.gap ?? [check.rallyId, check.kind]);
+      const select = ui.el("select", { "aria-label": "Timing to check" }, checks.map(check => {
+        const row = snapshot.rallies.find(item => item.id === check.rallyId);
+        const title = row ? `Rally ${row.number ?? row.id} ${check.kind}` : `${(check.gap.endMs - check.gap.startMs) / 1000} s gap`;
+        return ui.el("option", { value: key(check) }, [title + " at " + clock(row ? row[check.kind + "Ms"] : check.gap.startMs)]);
+      }));
+      const body = ui.el("div", { className: "bv-check-body" });
+      let selected;
+      function show(check, navigate) {
+        const ticket = ticketFor(snapshot, check);
+        function send(type, bounds) {
+          const action = request(actions.current(), ticket, type, bounds);
+          if (!action) {
+            status.textContent = "Timing or shots changed. Reopen Rally check.";
+            return false;
+          }
+          status.textContent = "";
+          if (type === "select") action.selectedCheckKey = key(check);
+          return actions.dispatch(action, type === "preview" ? timeline(action, actions) : undefined) !== false;
+        }
+        if (navigate && !send("select")) {
+          select.value = key(selected);
+          return;
+        }
+        selected = check;
+        const { gap, saved, hits, kind } = check;
+        const span = gap || saved;
+        const title = gap ? "Break or missing rally?" : kind === "end" ? "Finish cut short?" :
+          hits.some(hit => hit.label === "Serve") ? "Serve cut off?" : "Start cut short?";
+        const controls = ui.el("div", { className: "bv-check-actions" });
+        function button(label, icon, type, bounds, variant) {
+          controls.appendChild(ui.button(label, { icon, size: "sm", variant, onClick: () => send(type, bounds) }));
+        }
+        if (gap) {
+          button("Show on timeline", "clock", "select", null, "primary");
+          button("Mark break", "pause", "markBreak");
+          button("Add pending rally", "plus", "addPending", gap);
+        } else button("Preview timing", "clock", "preview", null, "primary");
+        const describe = hit => `${hit.label} at ${clock(hit.atMs)}`;
+        const list = ui.el("div", {}, [hits.slice(0, 3).map(describe).join(", ") || "No saved hits in this gap."]);
+        if (hits.length > 3) {
+          list.appendChild(ui.el("details", {}, [
+            ui.el("summary", {}, [`Show ${hits.length - 3} more`]),
+            ui.el("div", {}, [hits.slice(3).map(describe).join(", ")])
+          ]));
+        }
+        body.replaceChildren(ui.el("strong", {}, [title]),
+          ui.el("div", {}, [(gap ? "Gap " : "Saved cut ") + clock(span.startMs) + "–" + clock(span.endMs)]),
+          list, controls);
+      }
+      select.addEventListener("change", () => show(checks[select.selectedIndex], true));
+      const initial = checks.find(item => key(item) === snapshot.selectedCheckKey) || checks[0];
+      select.value = key(initial);
+      show(initial, false);
+      panel.append(select, body, status);
+      return panel;
+    }
+
+    root.BVRallyCheck = { inspect, ticketFor, request, timeline, history, render };
+  })(globalThis);
+
+/* src/review-tools/match.js */
+  (function (root) {
+    'use strict';
+    const ms = seconds => Math.round(seconds * 1000);
+    // Extension storage may reorder object keys, but bookmark order is meaningful.
+    function same(a, b) {
+      if (a === b) return true;
+      if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+      const keys = Object.keys(a);
+      return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k) && same(a[k], b[k]));
+    }
+
+    function snapshot(raw, videoKey, scope) {
+      const doc = root.BVState.lookupSavedReview(raw, videoKey, scope).document;
+      if (!doc) return null;
+      const api = root.BVRallyLabeler, analysis = root.BVAnalysis;
+      const notes = raw.reviewNotesByVideo?.[videoKey];
+      const annotations = notes?.schema === 1 ? notes : {};
+      const reviewId = JSON.stringify([doc.source.id, raw.reviewEpochs?.[videoKey] || '']);
+      const records = analysis.normalizeManualLabels(raw, { videoKey, manualScope: analysis.videoScope(videoKey), fixtureRows: root.BVFixtures.strokes });
+      const scores = api.scoreRows(doc, raw.scoresByVideo?.[videoKey]);
+      const rows = api.shotRows(doc, false);
+      const groups = analysis.groupLabels(rows, records).groups;
+      const byId = new Map(groups.map(g => [g.id, g]));
+      const rallies = scores.filter(row => row.bounds).map(score => {
+        const { id, number, bounds, eligible, result } = score;
+        const startMs = ms(bounds.startSec), endMs = ms(bounds.endSec);
+        const group = byId.get(id) || { id, start: startMs, end: endMs, items: [] };
+        return { id, intervalId: id, number, startMs, endMs, score, group, conflict: !byId.has(id),
+          reviewed: eligible, complete: eligible, scoreValid: eligible && !score.stale, result,
+          shots: [], pendingHits: [], annotations: { error: annotations.errors?.[id] } };
+      });
+      const owners = new Map();
+      for (const rally of rallies) for (const item of rally.group.items) owners.set(item.record, rally);
+      const shots = records.filter(r => !r.invalidStart && Number.isFinite(r.startSec)).map(record => {
+        const owner = owners.get(record), hitter = analysis.hitter(record.original), atMs = ms(record.startSec);
+        const shot = { eventId: record.eventId, timeMs: atMs, atMs, hitter, side: hitter?.[0], label: record.label,
+          rallyId: owner?.id, valid: !!owner && !record.invalidEnd };
+        owner?.shots.push(shot);
+        return shot;
+      });
+      const pendingHits = root.BVState.hitsForVideo(raw, videoKey).map(hit => {
+        const owner = rallies.find(r => hit.timeMs >= r.startMs && hit.timeMs < r.endMs);
+        const event = { eventId: hit.id, atMs: hit.timeMs, timeMs: hit.timeMs, rallyId: owner?.id };
+        owner?.pendingHits.push(event);
+        return event;
+      });
+      for (const rally of rallies) rally.shots.sort((a, b) => a.timeMs - b.timeMs);
+      const range = doc.source.reviewWindow;
+      return { videoKey, reviewId, version: raw.matchVersions?.[videoKey] || '', revision: annotations.revision || 0,
+        confirmations: raw.openingsByVideo?.[videoKey] || {}, annotations, breaks: annotations.breaks || [],
+        rallies, shots, pendingHits, window: { startMs: ms(range.startSec), endMs: ms(range.endSec) } };
+    }
+
+    function doubles(match) {
+      const eligibleOpenings = [], unknownHitters = [];
+      for (const row of root.BVOpenings.selectOutcomes(match).rows) {
+        const { rally, opening, format, side, won } = row;
+        const item = { rallyId: rally.id, number: rally.number, startMs: rally.startMs, endMs: rally.endMs,
+          shots: opening.shots, format, side, servingWon: won };
+        if (!row.reason) eligibleOpenings.push(item);
+        else if (rally.reviewed && format === 'Doubles' && opening.shots.length === 3 && !opening.shots[2].player) unknownHitters.push(item);
+      }
+      return { ...match, eligibleOpenings, unknownHitters };
+    }
+
+    function context(match) {
+      const { videoKey, reviewId, version, revision, confirmations } = match;
+      return { videoKey, reviewId, version, revision, confirmations };
+    }
+
+    function ref(match, rally) {
+      return { reviewId: match.reviewId, intervalId: rally.id, startMs: rally.startMs, endMs: rally.endMs };
+    }
+
+    // Reconstruct proposals from the worker's saved evidence, not the sender's view.
+    function update(match, command) {
+      if (!match || !same(context(match), command.context)) return null;
+      const { kind, id, value } = command;
+      const notes = { ...match.annotations, schema: 1, revision: match.revision + 1 };
+      if (kind === 'bookmarks') {
+        const list = notes.bookmarks?.videoKey === match.videoKey ? notes.bookmarks : { videoKey: match.videoKey, items: [], question: '' };
+        const { items = list.items, question = list.question } = value;
+        if (!Array.isArray(items) || items.length > 3 || new Set(items.map(i => i.intervalId)).size !== items.length ||
+            typeof question !== 'string' || question.length > 120) return null;
+        if (!items.every(item => list.items.some(old => same(old, item)) || match.rallies.some(r => same(ref(match, r), item)))) return null;
+        notes.bookmarks = { videoKey: match.videoKey, items, question };
+      } else if (kind === 'breaks') {
+        if (!root.BVRallyCheck.inspect({ ...match, breaks: [] })?.some(check => check.gap && same(check.gap, value))) return null;
+        notes.breaks = match.breaks.filter(gap => !same(gap, value));
+        if (!command.remove) notes.breaks.push(value);
+      } else if (kind === 'doubles') {
+        const row = doubles(match).eligibleOpenings.find(r => r.rallyId === id && r.format === 'Doubles');
+        if (!row || !value.ref || !same(root.BVDoubles.reference(match, row), value.ref)) return null;
+        const old = root.BVDoubles.annotation(match, row);
+        const { formation = old?.formation ?? null, suggestedTarget = old?.suggestedTarget ?? null } = value.patch;
+        const target = suggestedTarget && { player: suggestedTarget.player, x: suggestedTarget.x, y: suggestedTarget.y };
+        const note = { ref: value.ref, formation, suggestedTarget: target };
+        notes.doubles = { ...notes.doubles, [id]: note };
+        if (!same(root.BVDoubles.annotation({ ...match, annotations: notes }, row), { formation, suggestedTarget: target })) return null;
+      } else if (kind === 'errors') {
+        const rally = match.rallies.find(r => r.id === id);
+        if (!rally) return null;
+        const probe = { ...match, rallyId: id, rallies: [{ ...rally, annotations: { error: value } }] };
+        const row = root.BVReviewErrors.select(probe).current;
+        if (!row.eligible || !same(row.key, command.key)) return null;
+        notes.errors = { ...notes.errors };
+        if (value === null) delete notes.errors[id];
+        else {
+          if (row.stale || !row.miss) return null;
+          const normalized = root.BVReviewErrors.edit(probe, { type: 'miss', eventId: row.miss.eventId });
+          if (row.call) Object.assign(normalized, root.BVReviewErrors.edit(probe, { type: 'call', call: row.call }));
+          if (!same(normalized, value)) return null;
+          notes.errors[id] = normalized;
+        }
+      } else return null;
+      return notes;
+    }
+    root.BVMatchTools = { snapshot, doubles, context, ref, update, same };
+  })(globalThis);
+
+/* src/review-tools/view.js */
+  (function (root) {
+    'use strict';
+    const { snapshot, doubles, context, ref, same } = root.BVMatchTools;
+    const { el, button, icon } = root.BVUI;
+
+    function create(host) {
+      let local = {};
+      function rememberFocus(panel, page) {
+        const selector = 'button,select,textarea,summary';
+        panel.addEventListener('focusin', e => {
+          const controls = Array.from(panel.querySelectorAll(selector));
+          page.focus = { index: controls.indexOf(e.target), tag: e.target.tagName, name: e.target.getAttribute('aria-label'), className: e.target.className };
+        });
+        panel.addEventListener('focusout', e => {
+          if (e.relatedTarget && !panel.contains(e.relatedTarget)) page.focus = null;
+        });
+        if (page.restore && page.focus != null) {
+          queueMicrotask(() => {
+            if (!panel.isConnected || page !== local) return;
+            const focus = page.focus;
+            const node = focus && panel.querySelectorAll(selector)[focus.index];
+            if (node?.tagName === focus?.tag && node && node.className === focus.className &&
+                (node.getAttribute('aria-label') === focus.name || node.classList.contains('bv-doubles-pad'))) node.focus({ preventScroll: true });
+            page.restore = false;
+          });
+        }
+      }
+      function mount(raw, videoKey, selected, game) {
+        const match = snapshot(raw, videoKey, host.editor ? 'specified' : 'active');
+        if (!match) return null;
+        if (local.review !== match.reviewId || local.video !== videoKey) {
+          local = { review: match.reviewId, video: videoKey, open: {}, undo: {}, filters: {}, drafts: {} };
+        }
+        const page = local;
+        if (page.game !== game) { page.game = game; page.filters = {}; }
+        match.game = game;
+        match.filters = page.filters;
+        const panel = el('div', { className: 'bv-match-tools' });
+        const status = el('div', { role: 'status' }, page.notice || '');
+        function notice(text) { page.notice = status.textContent = text; return false; }
+        function save(kind, value, id, key, undo = false) {
+          if (page !== local || !host.ready(match) || page.busy) return notice('Finish the current save first.');
+          const command = { context: context(match), kind, value, id, key, remove: undo };
+          const next = root.BVMatchTools.update(match, command);
+          if (!next) return notice('Check the latest rally before saving.');
+          const old = match.annotations;
+          const previous = kind === 'bookmarks' ? old.bookmarks || { items: [], question: '' } :
+            kind === 'errors' ? old.errors?.[id] || null : value;
+          page.restore = page.busy = true;
+          notice('Saving…');
+          chrome.runtime.sendMessage({ type: 'REVIEW_NOTE', key: videoKey, command }, ok => {
+            page.busy = false;
+            if (chrome.runtime.lastError || !ok) {
+              notice('Not saved. Check the latest rally and try again.');
+            } else {
+              page.notice = '';
+              if (kind === 'bookmarks' && value.question !== undefined && page.drafts.question === value.question) delete page.drafts.question;
+              page.undo[kind] = undo ? null : { previous, id, key, after: next[kind] };
+            }
+            if (local === page) { page.restore = true; host.refresh(); }
+          });
+          return true;
+        }
+        function canUndo(kind) {
+          const item = page.undo[kind];
+          return item && same(item.after, match.annotations[kind]);
+        }
+        function undo(kind) {
+          const item = page.undo[kind];
+          return canUndo(kind) && save(kind, item.previous, item.id, item.key, true);
+        }
+        function fold(name, glyph, build) {
+          const box = el('details', {}, [el('summary', {}, [icon(glyph), ' ' + name])]);
+          function show() {
+            page.open[name] = box.open;
+            if (box.open && box.children.length === 1) box.appendChild(build());
+          }
+          box.addEventListener('toggle', show);
+          if (page.open[name]) { box.open = true; show(); }
+          panel.appendChild(box);
+        }
+        function pick(label, current, onPick) {
+          const select = el('select', { 'aria-label': label, onChange: e => onPick(e.target.value) }, match.rallies.map(r =>
+            el('option', { value: r.id }, `Rally ${r.number} · ${root.BVRallyLabeler.formatSeconds(r.startMs / 1000)}`)));
+          select.value = current;
+          return select;
+        }
+        function open(rally, seek = false) {
+          if (!rally || !host.ready(match)) return notice('Check the current rally first.');
+          return host.open(rally, match, seek, notice);
+        }
+        const actions = { openEditor: r => open(r), goToServe: r => open(r, true) };
+        const marks = {
+          editAnnotation: (_, kind, value) => save(kind, value), undoBookmarks: () => undo('bookmarks'),
+          openEditor: (_, link) => open(match.rallies.find(r => same(link, ref(match, r)))),
+          compare: (_, refs) => compare(...refs.map(link => link.intervalId))
+        };
+        const comparison = el('div', { tabindex: '-1' });
+        function compare(a, b) {
+          comparison.replaceChildren(root.BVOpenings.renderComparison(match, [a, b], actions),
+            button('Close comparison', { icon: 'x', onClick: () => comparison.replaceChildren() }));
+          comparison.focus();
+        }
+        if (host.editor) {
+          fold('Rally check', 'clock', () => {
+            const box = el('div', {}, [host.check(match, gap => save('breaks', gap))]);
+            if (canUndo('breaks')) box.appendChild(button('Undo break', { icon: 'undo', onClick: () => undo('breaks') }));
+            return box;
+          });
+        } else {
+          const roles = el('div');
+          function drawRoles() {
+            const split = doubles(match);
+            const view = root.BVDoubles.render({ ...split, selectedRallyId: page.role, doublesOpen: page.open.roles }, {
+              compare, select: id => { page.role = id; }, annotate: value => {
+                page.role = value.ref.rallyId;
+                save('doubles', value, page.role);
+              }
+            });
+            if (view) view.addEventListener('toggle', () => { page.open.roles = view.open; });
+            roles.replaceChildren(...(view ? [view] : []));
+          }
+          panel.appendChild(root.BVOpenings.render(match, { ...actions, select: r => host.select(r.id),
+            bookmark(r) {
+              const items = match.annotations.bookmarks?.items || [];
+              if (items.some(i => i.intervalId === r.id)) return notice('Already in Bookmarks. Check the saved rally there.');
+              if (items.length >= 3) return notice('Remove a bookmark to make room.');
+              page.open.Bookmarks = true;
+              save('bookmarks', { items: [...items, ref(match, r)] });
+            },
+            filter(filters) { match.filters = page.filters = filters; drawRoles(); }
+          }));
+          drawRoles();
+          panel.appendChild(roles);
+        }
+        fold('Bookmarks', 'list', () => {
+          const current = match.rallies.find(r => r.id === selected) || match.rallies[0];
+          const toggle = el('div');
+          function show(id) { toggle.replaceChildren(root.BVBookmarks.renderToggle(match, marks, id)); }
+          if (current) show(current.id);
+          const view = root.BVBookmarks.render({ ...match, canUndoBookmarks: canUndo('bookmarks') }, marks);
+          const field = view.querySelector('textarea');
+          field.addEventListener('input', () => { page.drafts.question = field.value; });
+          if (page.drafts.question != null) {
+            field.value = page.drafts.question;
+            field.dispatchEvent(new Event('input'));
+          }
+          return el('div', {}, [current && pick('Rally to bookmark', current.id, show), toggle, view]);
+        });
+        if (!host.editor && match.rallies.length) fold('Errors', 'pencil', () => {
+          const detail = el('div');
+          const picker = pick('Review a miss', selected, show);
+          function show(id) {
+            picker.value = page.error = id;
+            const rally = match.rallies.find(r => r.id === id);
+            const shot = el('p', { role: 'status' });
+            detail.replaceChildren(root.BVReviewErrors.render({ ...match, rallyId: id, canUndoError: canUndo('errors') && page.undo.errors.id === id }, {
+              setError: (key, value) => save('errors', value, id, key), undoError: () => undo('errors'),
+              selectRally: key => show(key.rallyId), selectShot: (_, eventId) => {
+                const i = rally.shots.findIndex(s => s.eventId === eventId);
+                const s = rally.shots[i];
+                if (s) shot.textContent = `Shot ${i + 1} · ${s.hitter} ${s.label} · ${root.BVRallyLabeler.formatSeconds(s.timeMs / 1000)}`;
+              }
+            }), shot);
+          }
+          show(match.rallies.find(r => r.id === page.error)?.id || match.rallies.find(r => r.scoreValid && ['A','B'].includes(r.result))?.id || match.rallies[0].id);
+          return el('div', {}, [picker, detail]);
+        });
+        panel.appendChild(status);
+        panel.appendChild(comparison);
+        rememberFocus(panel, page);
+        return panel;
+      }
+      return { mount };
+    }
+    root.BVReviewView = { create };
+  })(globalThis);
+
 /* src/hough-guidance.js */
   /* One-shot Hough guidance burst policy + line consensus.
    *
@@ -9790,11 +11049,14 @@
     var conversions = new Map();
     // Losing the extension id must not turn a guarded editor into a direct writer.
     var workerBacked = hasChrome() && Boolean(chrome.runtime?.id);
-    var matchMaps = ["hitsByVideo", "scoresByVideo", "manualLabelsByVideo", "labelUndoByVideo", "rallyReviewsByVideo", "matchVersions", "openingsByVideo", "matchFormatsByVideo", "sourceProvenanceByVideo", "rallyEstimateReceiptsByVideo"];
+    var matchMaps = ["reviewNotesByVideo", "reviewEpochs", "hitsByVideo", "scoresByVideo", "manualLabelsByVideo", "labelUndoByVideo", "rallyReviewsByVideo", "matchVersions", "openingsByVideo", "matchFormatsByVideo", "sourceProvenanceByVideo", "rallyEstimateReceiptsByVideo"];
+    function reviewBase(raw, key) {
+      return [raw.reviewEpochs?.[key] || "", raw.rallyReviewsByVideo?.[key] || null];
+    }
     function matchSnapshot(key, stateToSave) {
       var snapshot = stateToSave || state;
       return JSON.stringify([snapshot.hitsByVideo, snapshot.scoresByVideo, snapshot.manualLabelsByVideo, snapshot.rallyReviewsByVideo, snapshot.labelUndoByVideo,
-        snapshot.sourceProvenanceByVideo, snapshot.rallyEstimateReceiptsByVideo, snapshot.matchFormatsByVideo].map(function (map) { return map && map[key]; }));
+        snapshot.sourceProvenanceByVideo, snapshot.rallyEstimateReceiptsByVideo, snapshot.matchFormatsByVideo, snapshot.reviewEpochs].map(function (map) { return map && map[key]; }));
     }
     function updateMatch(key, latest) {
       var saved = window.BVState.stateForVideo(latest, key);
@@ -9804,7 +11066,7 @@
         else map[key] = saved[name][key];
         state[name] = map;
       });
-      matchSnapshots.set(key, { hits: state.hitsByVideo[key], data: matchSnapshot(key), checks: JSON.stringify(state.openingsByVideo[key] || {}) });
+      matchSnapshots.set(key, { review: reviewBase(saved, key), hits: state.hitsByVideo[key], data: matchSnapshot(key), checks: JSON.stringify(state.openingsByVideo[key] || {}) });
       conversions.delete(key);
       failedMatches.delete(key);
       if (key !== activeVideoKey) return;
@@ -9815,6 +11077,7 @@
       restoreReviewState();
       clearRallyGesture(true);
       var previous = rallyBase || rallyDocument;
+      checkPreview = selectedCheck = null;
       rallyBase = rallyNotice = importResult = null;
       rallyDocument = loadEditorReview(key);
       evidenceDrafts.clear();
@@ -9829,6 +11092,12 @@
       render();
     }
     function receiveMatch(key, latest) {
+      var notes = latest.reviewNotesByVideo?.[key];
+      var notesChanged = JSON.stringify(notes) !== JSON.stringify(state.reviewNotesByVideo?.[key]);
+      if (notesChanged) {
+        state.reviewNotesByVideo = Object.assign({}, state.reviewNotesByVideo, { [key]: notes });
+        if (key === activeVideoKey && state.labeling) refreshReviewTools();
+      }
       var version = latest.matchVersions?.[key] || "";
       var pending = pendingWrites.get(key);
       if (pending) {
@@ -9837,12 +11106,16 @@
         return;
       }
       var checks = latest.openingsByVideo?.[key] || {};
-      if (version === (state.matchVersions?.[key] || "") && !failedMatches.has(key)) {
+      var base = matchSnapshots.get(key)?.review;
+      var replaced = base && window.BVMatchTools && !window.BVMatchTools.same(base, reviewBase(latest, key));
+      if (!replaced && version === (state.matchVersions?.[key] || "") && !failedMatches.has(key)) {
+        var changedChecks = JSON.stringify(state.openingsByVideo?.[key] || {}) !== JSON.stringify(checks);
         state.openingsByVideo = Object.assign({}, state.openingsByVideo, { [key]: checks });
+        if (changedChecks && key === activeVideoKey) refreshReviewTools();
         if (matchSnapshots.has(key)) matchSnapshots.get(key).checks = JSON.stringify(checks);
         return;
       }
-      if (failedMatches.has(key) && version === (state.matchVersions?.[key] || "") && JSON.stringify(checks) === matchSnapshots.get(key)?.checks) return;
+      if (!replaced && failedMatches.has(key) && version === (state.matchVersions?.[key] || "") && JSON.stringify(checks) === matchSnapshots.get(key)?.checks) return;
       if (failedMatches.has(key) || conversions.has(key) || key === activeVideoKey && (rallyGesture || rallyBase || scoreForm && !scoreForm.find || evidenceDrafts.size || draft.dirty || Object.values(heldDrafts).some(function (item) { return item.draft.dirty; }))) {
         failedMatches.set(key, { latest: latest });
         if (key === activeVideoKey) render();
@@ -9856,7 +11129,7 @@
     function keepLocalCopy(key) {
       var copies = recoveryCopies.get(key) || [];
       copies.push(JSON.stringify({ videoKey: key, format: manualFormat, draft: draft,
-        heldDrafts: heldDrafts, scores: scoreBook(), scoreForm: scoreForm, evidence: Object.fromEntries(evidenceDrafts), review: rallyDocument,
+        heldDrafts: heldDrafts, reviewNotes: state.reviewNotesByVideo?.[key], scores: scoreBook(), scoreForm: scoreForm, evidence: Object.fromEntries(evidenceDrafts), review: rallyDocument,
         hits: hits(), labels: state.manualLabels, source: state.sourceProvenanceByVideo?.[key] }, null, 2));
       recoveryCopies.set(key, copies);
     }
@@ -9912,11 +11185,13 @@
       }
       var conversion = conversions.get(key);
       var outgoing = conversion ? withConversion(state, key, conversion) : state;
+      var submittedReview = reviewBase(outgoing, key);
       var submittedHits = outgoing.hitsByVideo[key];
       var data = matchSnapshot(key, outgoing), prior = matchSnapshots.get(key);
       var checks = JSON.stringify(state.openingsByVideo?.[key] || {});
       var message = { type: "STORE_MATCH", key: key, state: outgoing };
       if (key && (!prior || data !== prior.data || checks !== prior.checks)) {
+        if (prior) message.reviewBase = prior.review;
         message.previous = state.matchVersions?.[key] || "";
         message.version = crypto.randomUUID();
         message.checks = JSON.parse(prior ? prior.checks : checks);
@@ -9948,7 +11223,7 @@
           }
           if (message.version) {
             state.matchVersions = Object.assign({}, state.matchVersions, { [key]: message.version });
-            matchSnapshots.set(key, { hits: submittedHits, data: data, checks: checks });
+            matchSnapshots.set(key, { review: submittedReview, hits: submittedHits, data: data, checks: checks });
           }
         } else {
           var failure = { latest: job.external, onSaved: function () {
@@ -9966,7 +11241,10 @@
         if (job.again && ok) guardedWrite(key, function (saved) { job.callbacks.forEach(function (cb) { cb(saved); }); });
         else job.callbacks.forEach(function (cb) { cb(false); });
         if (ok && conversion) conversion.imports.forEach(function (apply) { apply(); });
-        if (key === activeVideoKey) syncHitStatus();
+        if (key === activeVideoKey) {
+          syncHitStatus();
+          if (ok && message.version && !job.again) refreshReviewTools();
+        }
       }
       function acknowledge(ok) {
         var error;
@@ -10743,6 +12021,9 @@
     function resetVideoLocalState(reason) {
       persist();
       activeVideoKey = currentVideoKey();
+      if (!matchSnapshots.has(activeVideoKey)) matchSnapshots.set(activeVideoKey, {
+        review: reviewBase(state, activeVideoKey), data: null, checks: JSON.stringify(state.openingsByVideo?.[activeVideoKey] || {})
+      });
       state = window.BVState.resetVideoLocalState(state, activeVideoKey);
       state.videoUrl = window.location && /^https?:/.test(window.location.href) ? window.location.href : null;
       calibration = null;
@@ -10758,6 +12039,7 @@
       removedHit = hitError = null;
       manualFormat = "Singles"; heldDrafts = {}; timelineOpen = undefined;
       scoreUndo = scoreForm = null; scoreRows = [];
+      checkPreview = selectedCheck = null;
       pendingShot = rallyBase = null; evidenceDrafts.clear(); detailsOpen = false;
       var conversion = conversions.get(activeVideoKey);
       if (conversion) {
@@ -12002,6 +13284,7 @@
         if (options.history !== false) recordRallyHistory(previous, normalized, options.replacement);
         // Imported reviews may reuse ids and times. Crossing that boundary in
         // either direction cannot carry a claim about consecutive contacts.
+        if (options.replacement) state.reviewEpochs = Object.assign({}, state.reviewEpochs, { [activeVideoKey]: crypto.randomUUID() });
         if (options.replacement && state.openingsByVideo) state.openingsByVideo = Object.assign({}, state.openingsByVideo, { [activeVideoKey]: {} });
         rallyBase = null;
         reconcileScores(normalized, options);
@@ -12139,6 +13422,11 @@
       render();
     }
     function changeBounds(next, options) {
+      if (checkPreview && !checkPreview.timeline.adjust(checkBounds(next))) {
+        if (options?.previousDocument) rallyDocument = options.previousDocument;
+        showRallyValidationError("Check for overlapping rallies or new hits. Cancel and reopen Rally check.");
+        return false;
+      }
       if (rallyBase || (state.labeling && timelineOpen)) {
         rallyBase = rallyBase || (options && options.previousDocument) || rallyDocument;
         rallyDocument = next; detailsOpen = true;
@@ -12188,6 +13476,12 @@
         return false;
       }
     }
+    function addReviewInterval(start, end) {
+      // Undo frees the next sequential addition ID. Never reuse a retired note's
+      // identity, even when the new addition has exactly the same bounds.
+      var notes = state.reviewNotesByVideo?.[activeVideoKey];
+      return rallyApi.addInterval(rallyDocument, start, end, notes ? { id: crypto.randomUUID() } : {});
+    }
     function addMissingRally() {
       if (blockedReview() || rallyBase || rallyGesture || protectDraft()) return;
       if (!rallyDocument) {
@@ -12201,7 +13495,7 @@
       start = Math.max(windowBounds.startSec, Math.min(start, windowBounds.endSec - rallyApi.MIN_INTERVAL_SECONDS));
       var end = Math.min(windowBounds.endSec, rallyApi.roundSeconds(start + 3));
       if (end - start < rallyApi.MIN_INTERVAL_SECONDS) start = Math.max(windowBounds.startSec, rallyApi.roundSeconds(end - 3));
-      var next = rallyApi.addInterval(rallyDocument, start, end);
+      var next = addReviewInterval(start, end);
       var added = next.intervals.find(function (interval) {
         return !rallyDocument.intervals.some(function (previous) { return previous.id === interval.id; });
       });
@@ -12257,6 +13551,13 @@
             );
             return;
           }
+        }
+        if (checkPreview) {
+          if (!["correction", "addition"].includes(action) || !checkPreview.timeline.save(checkBounds(next), fields)) {
+            showRallyValidationError("Adjust the cut or cancel and reopen Rally check.", { container: container });
+            return;
+          }
+          checkPreview = null;
         }
         rememberRallyVerifier(fields.verifier);
         evidenceDrafts.delete(id);
@@ -12555,7 +13856,7 @@
     }
     function isRallyEditableTarget(target) {
       if (!target || !rallyApi || !rallyApi.isEditableKeyboardTarget(target)) return false;
-      if (target.closest && target.closest('[data-bso-panel="rallyLabeler"]')) return true;
+      if (target.closest && target.closest('[data-bso-panel="rallyLabeler"], .bv-match-tools')) return true;
       // Keep the direct attribute path for lightweight DOM/test hosts and for
       // composed events whose target does not expose closest().
       if (target.getAttribute) {
@@ -13058,6 +14359,8 @@
       }
       body.appendChild(rallyTimeline(embedded, view));
       if (rallyBase) body.appendChild(ui.el("div", { role: "status" }, ["Preview · Check the shots before saving. ", ui.button("Cancel timing", { icon: "undo", onClick: function () {
+        if (checkPreview && !checkPreview.timeline.cancel()) return;
+        checkPreview = null;
         rallyDocument = rallyBase; rallyBase = null; render();
       } })]));
       body.appendChild(rallySelectedEditor(rallyIntervalById(rallySelectedId), embedded));
@@ -13938,6 +15241,73 @@
       }));
       return actions;
     }
+    var checkPreview, selectedCheck;
+    function toolMatch() {
+      return window.BVMatchTools?.snapshot(state, activeVideoKey, "specified");
+    }
+    function toolsReady(match) {
+      return match.videoKey === activeVideoKey && activeVideoKey === currentVideoKey() &&
+        !pendingWrites.has(activeVideoKey) && !failedMatches.has(activeVideoKey) && !conversions.has(activeVideoKey) &&
+        match.version === (state.matchVersions?.[activeVideoKey] || "");
+    }
+    function toolOpen(rally, match, seek) {
+      if (!toolsReady(match) || rallyBase || rallyGesture || protectDraft() || protectScoreDraft() || !chooseInterval(rally.id)) return false;
+      timelineOpen = thisRally = true;
+      if (!state.labeling) openLabeling();
+      else render();
+      if (panelCollapsed("manual")) togglePanelCollapsed("manual", false);
+      if (seek) {
+        var row = scoreRows.find(function (item) { return item.id === rally.id; });
+        if (!row) return false;
+        goToScore(row);
+      }
+      return true;
+    }
+    function checkBounds(doc) {
+      var item = doc.intervals.find(function (row) { return row.id === rallySelectedId; });
+      var bounds = rallyApi.effectiveBounds(item);
+      return { startMs: Math.round(bounds.startSec * 1000), endMs: Math.round(bounds.endSec * 1000) };
+    }
+    function renderCheck(match, markBreak) {
+      return window.BVRallyCheck.render({ ...match, selectedCheckKey: selectedCheck }, {
+        current: toolMatch,
+        activePreview: function () { return checkPreview?.action; },
+        dispatch: function (action, timeline) {
+          if (action.type === "cancel") return true;
+          if (!toolsReady(action) || rallyGesture || protectScoreDraft()) return false;
+          if (action.type === "adjust" || action.type === "save") return Boolean(rallyBase && action.check.rallyId === rallySelectedId);
+          if (rallyBase || protectDraft() || evidenceDrafts.size) return false;
+          var check = action.check;
+          if (action.type === "markBreak") return markBreak(check.gap);
+          if (!chooseInterval(check.rallyId || check.gap.leftId)) return false;
+          timelineOpen = thisRally = true;
+          if (action.type === "addPending") {
+            var next = addReviewInterval(action.bounds.startMs / 1000, action.bounds.endMs / 1000);
+            var added = next.intervals.find(function (row) { return !rallyIntervalById(row.id); });
+            if (!added || !setRallyDocument(next)) return false;
+            rallySelectedId = added.id;
+            detailsOpen = true;
+          } else if (action.type === "preview") {
+            checkPreview = { action: action, timeline: timeline };
+            rallyBase = rallyDocument;
+            detailsOpen = true;
+          } else if (action.type === "select") {
+            selectedCheck = action.selectedCheckKey;
+            timelines.player.zoom = 1; timelines.player.left = 0;
+          } else return false;
+          render();
+          return true;
+        }
+      });
+    }
+    var editorTools = window.BVReviewView?.create({ editor: true, ready: toolsReady, open: toolOpen, refresh: refreshReviewTools, check: renderCheck });
+    function refreshReviewTools() {
+      var old = root?.querySelector(".bv-match-tools");
+      if (!old) return;
+      var next = editorTools.mount(state, activeVideoKey, rallySelectedId);
+      if (next) old.replaceWith(attachRallyKeyIsolation(next));
+      else old.remove();
+    }
     function matchHeader(body) {
       manualFormat = (state.matchFormatsByVideo || {})[activeVideoKey] === "Doubles" ? "Doubles" : "Singles";
       var formats = ui.segmented(["Singles", "Doubles"].map(function (name) { return { value: name, label: name, icon: name }; }), manualFormat, function (format) {
@@ -13974,6 +15344,8 @@
         if (block && scoreRows.some(function (row) { return row.game; })) body.appendChild(ui.el("span", { className: "bv-helper" }, [block]));
         if (scoreForm?.find) body.appendChild(scoreFields(selected));
       }
+      var tools = editorTools?.mount(state, activeVideoKey, rallySelectedId);
+      if (tools) body.appendChild(attachRallyKeyIsolation(tools));
       var fold = ui.button("Rally timeline", { icon: "clock", iconRight: timelineOpen ? "chevron-down" : "chevron-right", variant: "ghost", onClick: function () { timelineOpen = !timelineOpen; render(); } });
       fold.setAttribute("data-action", "fold-timeline");
       fold.setAttribute("aria-expanded", String(timelineOpen));
@@ -14841,8 +16213,14 @@
       else if (message.type === "SET_TRACKER") { state = window.BVState.reduceExtensionState(state, message); persist(); render(); }
       else if (message.type === "TOGGLE_PANEL_COLLAPSE") { state = window.BVState.reduceExtensionState(state, message); persist(); render(); }
       else if (message.type === "SET_COURT_LINES") { state = window.BVState.reduceExtensionState(state, message); persist(); render(); }
-      else if (message.type === "EDIT_RALLY") {
+      else if (message.type === "EDIT_RALLY" || message.type === "GO_TO_SERVE") {
         if (message.key !== currentVideoKey() || !rallyIntervalById(message.rally)) return false;
+        if (message.target || message.type === "GO_TO_SERVE") {
+          var match = toolMatch();
+          var rally = match?.rallies.find(function (item) { return item.id === message.rally; });
+          if (!rally || message.version !== match.version || !window.BVMatchTools.same(message.target, window.BVMatchTools.ref(match, rally))) return false;
+          return toolOpen(rally, match, message.type === "GO_TO_SERVE");
+        }
         if (protectDraft() || rallyBase || rallyGesture) return false;
         rallySelectedId = message.rally; timelineOpen = thisRally = true;
         openLabeling();
@@ -15020,7 +16398,7 @@
       if (hasChrome() && chrome.storage && chrome.storage.local) chrome.storage.local.get(["bvState"], function (result) {
         var saved = result && result.bvState || state;
         var key = currentVideoKey();
-        matchSnapshots.set(key, { hits: window.BVState.hitsForVideo(saved, key), data: null, checks: JSON.stringify((saved.openingsByVideo || {})[key] || {}) });
+        matchSnapshots.set(key, { review: reviewBase(saved, key), hits: window.BVState.hitsForVideo(saved, key), data: null, checks: JSON.stringify((saved.openingsByVideo || {})[key] || {}) });
         applyStoredState(saved);
         releasePendingMessages();
         render();
