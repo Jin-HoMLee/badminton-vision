@@ -450,18 +450,8 @@ async function writeMatch(message) {
   // An editor snapshot never owns notes, even if a note changed while a shot save was in flight.
   const next = { ...message.state, matchVersions: { ...versions }, reviewNotesByVideo: latest.reviewNotesByVideo || {} };
   const edit = key && message.version;
-  if (edit && message.reviewBase && !BVMatchTools.same(message.reviewBase,
-    [latest.reviewEpochs?.[key] || '', latest.rallyReviewsByVideo?.[key] || null])) return false;
-  if (edit && (message.previous !== (versions[key] || '') ||
-      JSON.stringify(message.checks) !== JSON.stringify(checks))) return false;
-  if (edit && message.gaps?.length) {
-    const match = BVMatchTools.snapshot(latest, key, 'specified');
-    const available = match && BVRallyCheck.inspect(match);
-    if (!message.gaps.every(({ gap }) => available?.some(item => item.gap && BVMatchTools.same(item.gap, gap)))) return false;
-  }
+  if (edit && !BVMatchTools.matchesEditBase(latest, message)) return false;
   if (edit && message.replacement) {
-    const saved = latest.reviewNotesByVideo?.[key];
-    if ((saved?.revision || 0) !== message.replacement.base || (saved && saved.schema !== 1)) return false;
     next.reviewNotesByVideo = { ...next.reviewNotesByVideo };
     if (message.replacement.notes) next.reviewNotesByVideo[key] = message.replacement.notes;
     else delete next.reviewNotesByVideo[key];

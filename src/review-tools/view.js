@@ -39,10 +39,12 @@
       panel.inert = !!page.busy;
       const status = el('div', { role: 'status' }, page.notice || '');
       function notice(text) { page.notice = status.textContent = text; return false; }
+      function questionConflict() {
+        return page.draft && page.draft.base !== (match.annotations.bookmarks?.question || '');
+      }
       function save(kind, value, id, key, undo = false) {
         if (page !== local || !host.ready(match) || page.busy) return notice('Finish the current save first.');
-        if (kind === 'bookmarks' && value.question !== undefined && page.draft &&
-            page.draft.base !== (match.annotations.bookmarks?.question || '')) return notice('Question changed in another tab. Keep the saved version or copy your draft first.');
+        if (kind === 'bookmarks' && value.question !== undefined && questionConflict()) return notice('Question changed in another tab. Keep the saved version or copy your draft first.');
         const command = { context: context(match), kind, value, id, key, remove: undo };
         const next = root.BVMatchTools.update(match, command);
         if (!next) return notice('Check the latest rally before saving.');
@@ -77,7 +79,10 @@
       }
       function canUndo(kind) {
         const item = page.undo[kind];
-        return item && same(item.after, match.annotations[kind]);
+        if (kind === 'bookmarks' && questionConflict()) return false;
+        return item && same(item.after, match.annotations[kind]) && Boolean(root.BVMatchTools.update(match, {
+          context: context(match), kind, value: item.previous, id: item.id, key: item.key, remove: true
+        }));
       }
       function undo(kind) {
         const item = page.undo[kind];
@@ -170,7 +175,12 @@
         if (current) show(current.id);
         const view = root.BVBookmarks.render({ ...match, canUndoBookmarks: canUndo('bookmarks') }, marks);
         view.id = 'bookmarks';
-        if (page.draft && page.draft.base !== (match.annotations.bookmarks?.question || '')) {
+        if (page.draft && !questionConflict()) {
+          view.appendChild(el('p', { role: 'status' }, 'Practice question not saved.'));
+          view.appendChild(button('Retry note', { onClick() {
+            return page.draft && save('bookmarks', { question: page.draft.text });
+          } }));
+        } else if (page.draft) {
           view.appendChild(el('p', { role: 'alert' }, ['Question changed in another tab. Saved: ', match.annotations.bookmarks?.question || '(empty)']));
           view.appendChild(button('Use saved question', { onClick() { delete page.draft; page.notice = ''; page.failed = null; host.refresh(); } }));
         }
@@ -199,15 +209,14 @@
       });
       panel.appendChild(status);
       const failed = page.failed;
-      if (failed && same(failed.context, context(match)) && (!page.draft || failed.value?.question === page.draft.text)) {
+      if (failed && same(failed.context, context(match)) && (failed.remove || failed.value?.question === undefined)) {
         const patch = failed.kind === 'doubles' && failed.value.patch;
         if (patch) {
           const point = patch.suggestedTarget;
           panel.appendChild(el('p', {}, point ? `Unsaved target for ${point.player}: ${Math.round(point.x * 100)}% from left, ${Math.round(point.y * 100)}% from net` :
             'formation' in patch ? `Unsaved formation: ${patch.formation || 'Not marked'}` : 'Target removal not saved.'));
         }
-        panel.appendChild(button('Retry note', { onClick() {
-          if (failed.value?.question !== undefined && !failed.remove && page.draft?.text !== failed.value.question) return false;
+        panel.appendChild(button(page.draft ? 'Retry other edit' : 'Retry note', { onClick() {
           return save(failed.kind, failed.value, failed.id, failed.key, failed.remove);
         } }));
       }

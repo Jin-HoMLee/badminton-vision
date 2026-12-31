@@ -72,6 +72,22 @@
     return { reviewId: match.reviewId, intervalId: rally.id, startMs: rally.startMs, endMs: rally.endMs };
   }
 
+  // The worker and the editor must distinguish a rejected stale write from a
+  // storage failure on the same base, including note-only changes to a gap.
+  function matchesEditBase(raw, message) {
+    const { key, reviewBase, previous, checks, replacement, gaps } = message;
+    if (previous !== (raw.matchVersions?.[key] || '') || !same(checks, raw.openingsByVideo?.[key] || {})) return false;
+    if (reviewBase && !same(reviewBase, [raw.reviewEpochs?.[key] || '', raw.rallyReviewsByVideo?.[key] || null])) return false;
+    if (replacement) {
+      const saved = raw.reviewNotesByVideo?.[key];
+      if ((saved?.revision || 0) !== replacement.base || (saved && saved.schema !== 1)) return false;
+    }
+    if (!gaps?.length) return true;
+    const match = snapshot(raw, key, 'specified');
+    const available = match && root.BVRallyCheck.inspect(match);
+    return gaps.every(({ gap }) => available?.some(item => item.gap && same(item.gap, gap)));
+  }
+
   // Reconstruct proposals from the worker's saved evidence, not the sender's view.
   function update(match, command) {
     if (!match || !same(context(match), command.context)) return null;
@@ -118,5 +134,5 @@
     } else return null;
     return notes;
   }
-  root.BVMatchTools = { snapshot, doubles, context, ref, update, same };
+  root.BVMatchTools = { snapshot, doubles, context, ref, update, same, matchesEditBase };
 })(globalThis);

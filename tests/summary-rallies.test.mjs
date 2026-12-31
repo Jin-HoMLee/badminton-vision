@@ -897,3 +897,28 @@ test("selecting pressure reveals its neighbours and a bookmark names the winning
   assert.match(list.children[3].text, /Pressure · Shot 4 · B2 Block/);
   assert.equal(list.children[3].focused, true);
 });
+
+// A successful bookmark edit acknowledges the order only, not a previously rejected question.
+test("an unsaved question keeps its own retry after a bookmark succeeds", async () => {
+  const state = savedPractice(), key = state.videoKey;
+  const page = summary(state), worker = matchWorker(page.storage);
+  let response;
+  page.chrome.runtime = { sendMessage(message, callback) { response = worker.send(message).then(callback); } };
+  const fold = page.app.nodes.find(n => n.tag === "details" && n.text.includes("Bookmarks"));
+  fold.open = true; fold.toggle();
+  const field = page.app.querySelector("textarea");
+  const question = "When should I cover the net?";
+  field.value = question;
+  field.dispatchEvent(new Event("input"));
+  worker.failNext();
+  field.change(); await response; page.respond();
+  page.button("Bookmark").click(); await response; page.respond();
+  const saved = () => page.storage.bvState.reviewNotesByVideo[key].bookmarks;
+  assert.equal(saved().items.length, 1);
+  assert.equal(saved().question, "");
+  assert.match(page.app.text, /Practice question not saved/);
+  page.button("Retry note").click(); await response; page.respond();
+  assert.equal(saved().question, question);
+  assert.equal(saved().items.length, 1);
+  assert.doesNotMatch(page.app.text, /Practice question not saved/);
+});

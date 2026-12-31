@@ -5286,3 +5286,79 @@ test("import undo and redo restore each review’s own break and question", asyn
   assert.equal(read().breaks.length, 0);
   assert.equal(read().annotations.bookmarks.question, "Who takes the lift?");
 });
+
+async function editorAtGap() {
+  const state = savedPractice();
+  const editor = await hitEditor(state, state.videoUrl);
+  const { live, find, key } = editor;
+  const tools = () => find(".bv-match-tools");
+  const fold = tools().querySelector("details");
+  fold.open = true;
+  fold.dispatchEvent({ type: "toggle" });
+  const read = () => live.context.BVMatchTools.snapshot(live.storage.bvState, key, "active");
+  const checks = live.context.BVRallyCheck.inspect(read());
+  const picker = find('[aria-label="Timing to check"]');
+  picker.selectedIndex = checks.findIndex(check => check.gap);
+  const gap = checks[picker.selectedIndex].gap;
+  picker.dispatchEvent({ type: "change" });
+  await live.drain();
+  return { ...editor, gap, read, tools };
+}
+
+// Editor recovery: a storage rejection alone is not evidence that another tab edited the gap.
+test("pending gap and import history remain retryable after a storage rejection", async () => {
+  const { live, press, find, key, panel, read, gap } = await editorAtGap();
+  async function retry(action) {
+    const before = read();
+    live.worker.failNext();
+    action(); await live.drain();
+    assert.equal(read().version, before.version);
+    assert.ok(buttonWithText(panel(), "Retry save"));
+    press("Retry save"); await live.drain();
+    assert.notEqual(read().version, before.version);
+  }
+  await retry(() => press("Add pending rally"));
+  assert.ok(read().rallies.some(row => row.startMs === gap.startMs && row.endMs === gap.endMs));
+  const original = read().reviewId;
+  const text = rallyModel.serialize(live.storage.bvState.rallyReviewsByVideo[key]);
+  press("Import review JSON");
+  const input = live.documentRef.querySelector("[data-bso-rally-import-input]");
+  input.files = [{ name: "review.json", text: () => text }];
+  await retry(() => input.dispatchEvent({ type: "change" }));
+  const imported = read().reviewId;
+  assert.notEqual(imported, original);
+  await retry(() => find("[data-bso-rally-undo]").click());
+  assert.equal(read().reviewId, original);
+  await retry(() => find("[data-bso-rally-redo]").click());
+  assert.equal(read().reviewId, imported);
+});
+
+// The first bookmark enters the worker queue before undo, but the editor has not received its notification yet.
+test("a new addition at the same paused time cannot inherit a retired bookmark", async () => {
+  const state = savedPractice();
+  const { live, press, find, key } = await hitEditor(state, state.videoUrl);
+  const tools = live.context.BVMatchTools;
+  const read = () => tools.snapshot(live.storage.bvState, key, "active");
+  press("Add missing rally"); await live.drain();
+  const match = read(), first = match.rallies.find(row => row.startMs === 12000);
+  const ref = tools.ref(match, first);
+  const save = live.worker.send({ type: "REVIEW_NOTE", key, command: { kind: "bookmarks", context: tools.context(match), value: { items: [ref] } } });
+  find("[data-bso-rally-undo]").click();
+  press("Add missing rally");
+  assert.ok(await save); await live.drain();
+  const current = read();
+  assert.notEqual(current.rallies.find(row => row.startMs === first.startMs).id, first.id);
+  assert.equal(live.context.BVBookmarks.project(current).rows[0].status, "missing");
+});
+
+// Rally check must not offer to undo a break whose neighbouring boundaries changed.
+test("break undo disappears when the marked gap no longer exists", async () => {
+  const { live, press, key, read, tools, gap } = await editorAtGap();
+  press("Mark break"); await live.drain();
+  assert.ok(buttonWithText(tools(), "Undo break"));
+  const next = structuredClone(live.storage.bvState);
+  next.rallyReviewsByVideo[key] = rallyModel.resizeInterval(next.rallyReviewsByVideo[key], gap.leftId, "end", gap.startMs / 1000 + 1);
+  assert.ok(await live.worker.send({ type: "STORE_MATCH", key, previous: read().version, version: "retimed", checks: read().confirmations, state: next }));
+  assert.equal(read().breaks.length, 1);
+  assert.equal(buttonWithText(tools(), "Undo break"), undefined);
+});
