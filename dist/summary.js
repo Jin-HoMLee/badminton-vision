@@ -241,11 +241,11 @@
     disclosures.set(key, { button: button, panel: panel });
     return button;
   }
-  function labelDisclosure(items, rallyId, columns) {
+  function labelDisclosure(items, rallyId, columns, rallyName) {
     var key = rallyId == null ? "apart" : "row:" + rallyId;
     var id = "saved-labels-" + disclosures.size;
     var count = items.length + (items.length === 1 ? " label" : " labels");
-    var title = rallyId == null ? "Not grouped (" + items.length + ")" : count + " for " + rallyId;
+    var title = rallyId == null ? "Not grouped (" + items.length + ")" : count + " for " + rallyName;
     var time = window.BVRallyLabeler.formatSeconds;
     var list = ui.el("ul", { className: "bv-saved-labels", "aria-label": title }, items.map(function (item) {
       var record = item.record;
@@ -264,11 +264,27 @@
     var button = disclosureButton(key, id, rallyId == null ? title : count, panel, title);
     return { button: button, panel: panel };
   }
+  async function openEditor(id, request, failed) {
+    var tabId = Number(new URLSearchParams(window.location.search).get("tab"));
+    try {
+      var tabs = await chrome.tabs.query({ url: ["*://www.youtube.com/*", "*://youtube.com/*", "*://m.youtube.com/*"] });
+      var tab = tabs.find(function (item) { return (!tabId || item.id === tabId) && window.BVState.videoKeyForUrl(item.url) === openingKey; });
+      if (!tab || !(await chrome.tabs.sendMessage(tab.id, { type: request.seek ? "GO_TO_SERVE" : "EDIT_RALLY", key: openingKey, rally: id, target: request.target, version: request.version }))?.ok) throw Error();
+      await chrome.tabs.update(tab.id, { active: true });
+      await chrome.windows.update(tab.windowId, { focused: true });
+    } catch (_) { failed("Check the latest rally and open the matching video first."); }
+  }
   function openingCheck(groups, intervalIds) {
     var map = (storedState.openingsByVideo || {})[openingKey];
     var version = (storedState.matchVersions || {})[openingKey] || "";
     var entries = groups.map(function (group) { return window.BVAnalysis.opening(group, openingKey, map, openingHits); });
-    var current = entries.find(function (entry) { return entry.group.id === selectedOpening; }) || entries[0];
+    var current = selectedOpening ? entries.find(function (entry) { return entry.group.id === selectedOpening; }) : entries[0];
+    if (!current) {
+      var missing = ui.el("p", { role: "status", tabindex: "-1" }, ["This rally is not available for an opening check. Review its timing first.",
+        entries.length ? ui.button("Choose another rally", { onClick: function () { selectedOpening = null; refresh(); } }) : null]);
+      patternControls.set("opening-selector", missing);
+      return missing;
+    }
     var id = selectedOpening = current.group.id;
     var i = entries.indexOf(current);
     var next = entries.slice(i + 1).concat(entries.slice(0, i)).find(function (entry) { return entry.signature && !entry.confirmed; });
@@ -288,16 +304,7 @@
         reviewSnapshot = null; readStorage();
       });
     }
-    async function edit() {
-      var tabId = Number(new URLSearchParams(window.location.search).get("tab"));
-      try {
-        var tabs = await chrome.tabs.query({ url: ["*://www.youtube.com/*", "*://youtube.com/*", "*://m.youtube.com/*"] });
-        var tab = tabs.find(function (item) { return (!tabId || item.id === tabId) && window.BVState.videoKeyForUrl(item.url) === openingKey; });
-        if (!tab || !(await chrome.tabs.sendMessage(tab.id, { type: "EDIT_RALLY", key: openingKey, rally: id }))?.ok) throw Error();
-        await chrome.tabs.update(tab.id, { active: true });
-        await chrome.windows.update(tab.windowId, { focused: true });
-      } catch (_) { refresh("Open the matching video and its Match editor first."); }
-    }
+    function edit() { openEditor(id, {}, refresh); }
     return ui.el("section", { className: "bv-opening-check" }, [
       ui.el("h3", {}, [ui.icon("Serve"), "First 3 shots"]), selector,
       ui.button("Next unchecked", { icon: "arrow-right", size: "sm", disabled: !next, onClick: function () { selectedOpening = next.group.id; refresh(); } }),
@@ -311,16 +318,17 @@
       ui.button("Edit labels", { icon: "pencil", size: "sm", onClick: edit })
     ]);
   }
-  var gameScope = null;
+  var gameScope;
   function selectGame(row) {
-    gameScope = row ? row.game : null;
+    gameScope = row ? row.game : undefined;
+    selectedOpening = null;
     selectedReturn = selectedSide = checkNotice = "";
     patternPage = 0;
     reviewSnapshot = null;
     render();
   }
   function gameReview(model, scores) {
-    function included(row) { return scores.get(row.rally_id)?.game === gameScope; }
+    function included(row) { return (scores.get(row.rally_id)?.game ?? null) === gameScope; }
     var kept = model.checkable.filter(included);
     var durations = kept.map(function (row) { return Math.round(row.end_sec * 1000) - Math.round(row.start_sec * 1000); });
     var total = durations.reduce(function (a, b) { return a + b; }, 0);
@@ -335,14 +343,14 @@
     var details = [];
     var scores = new Map((model.scores || []).map(function (row) { return [row.id, row]; }));
     var scored = model.scores?.some(function (row) { return row.game || row.result || row.stale; });
-    if (!model.scores?.some(function (row) { return row.game && row.game === gameScope; })) gameScope = null;
+    if (gameScope && !model.scores?.some(function (row) { return row.game === gameScope; })) gameScope = undefined;
     if (model.scores?.some(function (row) { return row.game; })) {
       var board = ui.scoreBoard(model.scores, null, selectGame, gameScope);
-      var all = ui.button("Match", { icon: "list", pressed: !gameScope, onClick: function () { selectGame(null); } });
+      var all = ui.button("Match", { icon: "list", pressed: gameScope === undefined, onClick: function () { selectGame(null); } });
       patternControls.set("game-all", all);
       Array.from(board.children).slice(1).forEach(function (control) { patternControls.set("game-" + control.getAttribute("data-score-game"), control); });
       details.push(ui.el("div", { className: "bv-score-line" }, [board, all]));
-      if (gameScope) model = gameReview(model, scores);
+      if (gameScope !== undefined) model = gameReview(model, scores);
     }
     if (model.reason) details.push(ui.el("p", { role: "status" }, [
       model.pending ? model.pending + " pending · " : "", model.reason
@@ -354,11 +362,15 @@
         ui.stat("Average", seconds(model.totals.mean), "s"), ui.stat("Longest", seconds(model.totals.longest), "s")
       ]));
     }
+    var additions = new Set(model.rows.filter(function (row) { return row.action === "addition"; }).map(function (row) { return row.rally_id; }));
+    function rallyName(id) { return additions.has(id) ? "Rally " + scores.get(id).number : id; }
     var breakdown;
     if (model.checkable && model.checkable.length) {
-      breakdown = window.BVAnalysis.groupLabels(model.checkable, records);
+      breakdown = window.BVAnalysis.groupLabels(model.checkable, records, rallyName);
       details.push(openingCheck(breakdown.groups, model.intervalIds));
     }
+    if (selectedOpening && model.checkable && !model.checkable.length) details.push(openingCheck([], model.intervalIds));
+    if (model.checkable) details.push(reviewTools.mount(storedState, openingKey, selectedOpening, gameScope));
     if (model.rows.length) {
       var actions = { approve: "Approved", correction: "Corrected", addition: "Added" };
       var labels = ["Rally", "Start", "End", "Duration", "Review"];
@@ -367,14 +379,15 @@
       if (records.length) labels.push("Manual labels");
       var body = [];
       model.rows.forEach(function (row, i) {
-        var cells = [row.rally_id, time(row.start_sec), time(row.end_sec), seconds(row.duration) + " s", actions[row.action]];
+        var score = scores.get(row.rally_id);
+        var name = rallyName(row.rally_id);
+        var cells = [name, time(row.start_sec), time(row.end_sec), seconds(row.duration) + " s", actions[row.action]];
         if (scored) {
-          var score = scores.get(row.rally_id);
           var result = score.result === "let" ? "Let" : score.result ? score.result + " won" : "";
           cells.push(score.stale ? "Check score" : [score.game ? "Game " + score.game : "", score.before?.join("–"), result].filter(Boolean).join(" · ") || "–");
         }
         var items = breakdown.groups[i].items;
-        var disclosure = items && items.length ? labelDisclosure(items, row.rally_id, labels.length) : null;
+        var disclosure = items && items.length ? labelDisclosure(items, row.rally_id, labels.length, row.action === "addition" ? name + " · " + time(row.start_sec) : name) : null;
         if (records.length) cells.push(disclosure ? disclosure.button : "None");
         body.push(ui.el("tr", {}, cells.map(function (cell, index) { return ui.el("td", { "data-label": labels[index] }, [cell]); })));
         var tr = body[body.length - 1];
@@ -386,7 +399,7 @@
         ui.el("thead", {}, [ui.el("tr", {}, labels.map(function (label) { return ui.el("th", { scope: "col" }, [label]); }))]),
         ui.el("tbody", {}, body)
       ]));
-      if (!gameScope && breakdown.apart.length) {
+      if (gameScope === undefined && breakdown.apart.length) {
         var apart = labelDisclosure(breakdown.apart, null);
         details.push(apart.button, apart.panel);
       }
@@ -395,6 +408,22 @@
   }
   window.BVSummary = Object.freeze({ reviewedRallies: reviewedRallies, manualSummaryViewModel: manualSummaryViewModel });
   if (!app) return;
+  var reviewTools = window.BVReviewView.create({
+    ready: function (match) {
+      var latest = window.BVMatchTools.snapshot(storedState, openingKey, "active");
+      return latest && window.BVMatchTools.same(window.BVMatchTools.context(match), window.BVMatchTools.context(latest));
+    },
+    open: function (rally, match, seek, failed) {
+      return openEditor(rally.id, { target: window.BVMatchTools.ref(match, rally), version: match.version, seek: seek }, failed);
+    },
+    refresh: function () { reviewSnapshot = null; readStorage(); },
+    scope: function (game) { selectGame({ game: game }); },
+    select: function (id) {
+      checkNotice = ""; selectedOpening = id; reviewSnapshot = null; render();
+      patternControls.get("opening-selector")?.focus();
+    }
+  });
+
   function copyTimestamp(rally) {
     var text = formatTime(rally.startSec);
     notice = "Timestamp " + text + " ready. Playback was not changed.";
@@ -579,7 +608,7 @@
     var after = [overview, mixes, topRallies, landingMap];
     // A confirmation can change without altering a single label or rally.
     var snapshot = review && JSON.stringify([review, manualSummary.records, openingHits, (storedState.matchVersions || {})[openingKey],
-      (storedState.openingsByVideo || {})[openingKey]]);
+      storedState.reviewNotesByVideo?.[openingKey], storedState.reviewEpochs?.[openingKey], (storedState.openingsByVideo || {})[openingKey]]);
     if (snapshot && snapshot === reviewSnapshot) {
       // A detached button loses an in-progress pointer or Space press, even
       // if the replacement regains focus before release.

@@ -21,6 +21,13 @@ const uiFiles = [
   "popup.js",
   "provenance.js",
   "review.js",
+  "review-tools/openings.js",
+  "review-tools/doubles.js",
+  "review-tools/bookmarks.js",
+  "review-tools/errors.js",
+  "review-tools/rally-check.js",
+  "review-tools/match.js",
+  "review-tools/view.js",
   "rally-labeler.js",
   "runtime.js",
   "panel-layout.js",
@@ -136,6 +143,13 @@ const contentBundleSources = [
   "src/rally-labeler.js",
   "src/state.js",
   "src/ui.js",
+  "src/review-tools/openings.js",
+  "src/review-tools/doubles.js",
+  "src/review-tools/bookmarks.js",
+  "src/review-tools/errors.js",
+  "src/review-tools/rally-check.js",
+  "src/review-tools/match.js",
+  "src/review-tools/view.js",
   "src/hough-guidance.js",
   "src/content.js"
 ];
@@ -289,6 +303,10 @@ async function assertNoRemoteDependencies(directory) {
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
 for (const file of uiFiles) await copyFile(join(src, file), join(dist, file));
+// The shadow root links one stylesheet; keep private tool sheets out of web-accessible resources.
+const sheets = await Promise.all(['styles.css', 'review-tools/openings.css', 'review-tools/bookmarks.css',
+  'review-tools/doubles.css', 'review-tools/errors.css', 'review-tools/rally-check.css'].map(file => readFile(join(src, file), 'utf8')));
+await writeFile(join(dist, 'styles.css'), sheets.join('\n'));
 for (const [source, destination] of browserPrimitiveFiles) await copyFile(join(root, source), join(dist, destination));
 await copyFile(join(root, "manifest.json"), join(dist, "manifest.json"));
 for (const [source, destination] of runtimeFiles) await copyFile(join(extension, source), join(dist, destination));

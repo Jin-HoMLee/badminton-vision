@@ -927,3 +927,11 @@ button:focus-visible, [tabindex]:focus-visible { outline: none; box-shadow: var(
   .bv-label-panel .bv-hit-header { order: 1; grid-column: 1 / -1; grid-template-columns: minmax(100px, 1fr) 78px 80px; }
   .bv-label-panel .bv-hit-header [data-mark-hit] svg { display: inline-block; }
 }
+
+.bv-match-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); min-width: 0; }
+.bv-match-tools > details > summary { cursor: pointer; padding: 6px 0; }
+.bv-match-tools > details[open] > div { display: grid; gap: var(--sp-2); min-width: 0; }
+.bv-match-tools select { max-width: 100%; min-width: 0; }
+.bv-match-tools > div:empty { display: none; }
+.bv-label-panel .bv-match-tools { flex: none; }
+.bv-label-panel .bv-match-tools > details[open] > div { max-height: 36vh; overflow: auto; }

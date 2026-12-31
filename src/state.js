@@ -17,6 +17,8 @@
     // source of truth is manualLabelsByVideo below.
     manualLabels: [],
     hitsByVideo: {},
+    reviewEpochs: {},
+    reviewNotesByVideo: {},
     manualLabelsByVideo: {},
     labelUndoByVideo: {},
     manualLabelsVersion: LABEL_STORE_VERSION,
@@ -702,6 +704,8 @@
   function initialExtensionState(overrides, options) {
     var raw = overrides || {};
     var value = Object.assign({}, defaults, raw);
+    value.reviewEpochs = Object.assign({}, raw.reviewEpochs);
+    value.reviewNotesByVideo = copyRallyReviewMap(raw.reviewNotesByVideo);
     value.panels = Object.assign({}, defaults.panels, copyPanelVisibility(raw.panels));
     value.settings = Object.assign({}, defaults.settings, copySettings(raw.settings));
     value.sourceProvenanceByVideo = copySourceProvenanceMap(raw.sourceProvenanceByVideo, options);

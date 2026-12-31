@@ -36,6 +36,16 @@ In **Rally timeline**, choose a saved, reviewed rally. **Set score** records the
 
 The board shows the last marked score at the playhead. Points appear at rally end, not before. Select a game to jump to its first recorded serve, or use **Find score** and choose **Go to serve** by rally number and time. A let and its replay can have the same score. In **Match summary**, game buttons instead filter reviewed rallies and openings without seeking. **Match** restores all games and unscored rallies. These local marks do not affect opening checks, rankings, CSV or JSON exports.
 
+## Review a match
+
+- **Match editor → Rally check** flags contacts within a second outside a cut and gaps of at least 12 seconds. These are prompts, not detections. Choose a warning, **Preview timing**, adjust the edge on the existing timeline and save the correction with review details, or **Cancel timing**. A new hit can make an open preview out of date. Cancel and reopen it. Mark a pause as a break or add a pending rally, then check its timing before scoring it. The timeline’s Undo and Redo apply to saved cuts. Undo break is separate.
+- **Match summary → Points won on serve** pools the same serve, return and third shot across hitters. Choose a game, format, serving side, serve, return or third shot. Only confirmed openings with a current point winner count as decisions. Open the exclusions to check missing results, lets and unchecked starts. Compare two rallies by shot number, player and clock time. A difference is not proof of what won the point.
+- **Bookmarks** in either screen keeps up to three rallies in order and a private practice question of up to 120 characters. The editor opens the question in Match summary so the video page never receives its text. If saving the question fails, choose **Retry note** before reloading. Saving a bookmark does not save that draft. Reorder, remove, undo or compare two. An incomplete rally can still be useful. Reconnect a changed or missing rally yourself. **Open editor** selects without seeking. Only **Go to serve** jumps to that rally in the original player.
+- **Doubles** splits the same decided openings by who played shot three. Compare server and partner, mark the formation you saw and suggest cover for the other player. Facing the net at the top, tap or drag on the half court, or use Enter, arrows and Delete. This suggestion is not a measured position.
+- **Errors** starts with a reviewed point. Mark a missed shot by the losing side, then choose Forced, Unforced or Not sure. A forced error can link to an earlier shot by the opponents. Unforced clears the link. A miss without a call remains unreviewed. None of these choices awards a point.
+
+These notes stay in this browser, separately for each video. They do not appear in shot, score or rally exports. No clips or questions are sent.
+
 ## Compare returns
 
 Open **Match summary** from the editor header. Above the full Reviewed rallies table, **Patterns in the first 3 shots** compares confirmed openings by format and serving side. Choose a return bar to see the replies, then choose it again to clear the filter. Counts use all confirmed openings on that side in the selected game or match. The most frequent sequences appear first, earliest first on ties. Different hitters, strokes or serve details (including blanks) make separate patterns.

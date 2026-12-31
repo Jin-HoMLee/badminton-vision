@@ -58,7 +58,7 @@ navigation, rendered-video anchoring, and media-time updates. The blue playhead
 tracks the active `HTMLVideoElement.currentTime`. In either timeline, clicking a
 retained rally bar seeks to its start. Clicking or dragging the playhead or
 empty track seeks to the chosen time. The Match editor also reuses the bar seek for deliberate game-column and **Go to serve** jumps. Only these actions assign `currentTime`.
-Selecting a shot or returning from Match summary never seeks. Neither panel
+Selecting a shot or opening the editor from Match summary never seeks. The explicit Go to serve action uses the editor’s existing score jump. Neither panel
 changes `paused`, `muted`, `playbackRate`, `src`, player
 geometry, or player styles. Play, pause, rate, theater, and fullscreen remain
 YouTube controls.
@@ -109,8 +109,11 @@ YouTube controls.
 - Every edit is clamped to the review window and enforces `start < end`.
   Changing seconds reopens comment/verifier/date evidence.
 
-**Add missing rally** creates a stable `source-id:addition-NNN` interval around
-the observed media time and persists it immediately. **Remove false positive**
+**Add missing rally** saves an interval at the observed media time. Both this
+and **Add pending rally** give each new addition a fresh, stable UUID, even
+when its times match an undone rally. Restoring the same rally through history
+preserves its ID. The editor and summary show rally numbers and times instead.
+**Remove false positive**
 turns either a proposed or added interval into a durable removal kept at the
 same start/end on the timeline (red, labeled removed) and requires the same
 non-empty comment/Reviewed by/date evidence as an approval so later analysis
@@ -282,7 +285,7 @@ output.
 
 ## Match summary and Rallies CSV
 
-Open Match summary from the video. For a saved review, **Reviewed rallies** follows Manual labels even with Developer tools off. Check **First 3 shots** for each reviewed rally even while others are pending. Comparisons and Reviewed CSV wait for completion.
+Open Match summary from the video. For a saved review, **Reviewed rallies** follows Manual labels even with Developer tools off. Check **First 3 shots** for each reviewed rally even while others are pending. The hitter-specific frequency table and Reviewed CSV wait for completion. The [match review tools](manual-labeling.md#review-a-match) can use individually checked rallies sooner.
 The editor range can span the whole video; only retained, saved decisions
 count. Zero retained intervals does not mean there was no play. While review
 is unfinished, provisional totals count only resolved, fully evidenced active
@@ -342,3 +345,10 @@ fixture/foreign-session/out-of-window inputs. These are review-workflow checks,
 not detector measurements; no source video frames are used.
 The dedicated-browser acceptance procedure is in `docs/e2e-smoke.md` under
 **Developer rally-boundary review acceptance**.
+
+
+### Private review storage
+
+`BVMatchTools.snapshot` joins `lookupSavedReview`, current shot groups, pending contacts, opening checks and validated score rows. `reviewEpochs` distinguishes imports that reuse source and interval IDs, and undo/redo restores each review’s identity and private notes against the current evidence. Import, undo of an import and redo of an import always clear opening confirmations, even for identical bounds. `reviewNotesByVideo` schema 1 holds the private bookmark list and question, break decisions, formation and cover suggestions, and miss/pressure references. The serving role is derived, never independently saved.
+
+`REVIEW_NOTE` runs on the same worker queue as `STORE_MATCH` and `CHECK_OPENING`. It checks the active video, review identity, match version, confirmations and note revision, and reconstructs the relevant references before writing. Notes have their own revision so a note cannot reset a pending score undo. A pending addition must still have its exact unmarked gap at commit. Recovery downloads omit private notes. Ordinary editor and popup writes take the worker’s latest notes, not the page’s copy. Replacement and timing changes invalidate references on read without moving them to another rally. Use `tests/match-tools.test.mjs`, `tests/live-onboarding.test.mjs` and `tests/summary-rallies.test.mjs` for the combined checks.

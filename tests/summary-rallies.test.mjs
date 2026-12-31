@@ -1,3 +1,4 @@
+import { savedPractice } from "./review-match.mjs";
 import { reviewCases } from "./saved-review-cases.mjs";
 import { matchWorker } from "./match-worker.mjs";
 import assert from "node:assert/strict";
@@ -24,11 +25,19 @@ class Element {
   style = {};
   constructor(tag) { this.tag = tag; }
   appendChild(child) { this.children.push(child); }
+  append(...children) { this.children.push(...children); }
+  focus() { this.focused = true; }
+  get childNodes() { return this.children; }
   replaceChild(node, previous) { this.children.splice(this.children.indexOf(previous), 1, node); }
   replaceChildren(...children) { this.children = children; }
   setAttribute(name, value) { this[name] = value; }
   getAttribute(name) { return this[name] ?? null; }
-  addEventListener(name, fn) { this[name] = fn; }
+  querySelector(tag) { return this.nodes.find(node => node.tag === tag) || null; }
+  addEventListener(name, fn) {
+    const prior = this[name];
+    this[name] = prior ? event => { prior.call(this, event); fn.call(this, event); } : fn;
+  }
+  dispatchEvent(event) { this[event.type]?.(event); return !event.defaultPrevented; }
   get text() { return this.children.map(child => child.text).join(""); }
   get nodes() { return [this, ...this.children.flatMap(child => child.nodes || [])]; }
 }
@@ -39,7 +48,7 @@ function summary(initial = saved()) {
   let notify;
   const storage = { bvState: initial, bvRuntimeStatus: { resultKind: "runtime-integration-probe" } };
   const reads = [];
-  const context = vm.createContext({ URL, URLSearchParams, Blob, setTimeout,
+  const context = vm.createContext({ URL, URLSearchParams, Blob, Event, setTimeout,
     location: { search: `?from=${encodeURIComponent(initial.videoUrl)}` },
     chrome: { storage: { local: { get: (_, callback) => reads.push(callback) }, onChanged: { addListener: fn => { notify = fn; } } } },
     document: {
@@ -59,7 +68,7 @@ function summary(initial = saved()) {
   const respond = () => reads.shift()(storage);
   respond();
   const button = (name = "Rallies CSV") => app.nodes.find(node => node.tag === "button" && node.text === name);
-  return { app, files, storage, respond, button, chrome: context.chrome, model: context.BVSummary.reviewedRallies, analysis: context.BVAnalysis,
+  return { app, files, storage, respond, button, tools: context.BVMatchTools, errors: context.BVReviewErrors, chrome: context.chrome, model: context.BVSummary.reviewedRallies, analysis: context.BVAnalysis,
     refresh() { notify({ bvState: {} }, "local"); respond(); } };
 }
 
@@ -698,6 +707,11 @@ test("game selection filters reviewed rallies and openings, Match restores unsco
   assert.deepEqual(options(), [rows[1].id]);
   assert.match(table(), /9–8/);
   assert.doesNotMatch(table(), /0–0/);
+  const scope = app.nodes.find(n => n["aria-label"] === "Scope");
+  scope.selectedIndex = scope.children.findIndex(option => option.text === "Game 1");
+  scope.change();
+  assert.deepEqual(options(), [rows[0].id]);
+  assert.match(table(), /0–0/);
   button("Match").click();
   assert.deepEqual(options(), rows.map(row => row.id));
   assert.ok(table().includes(rows.at(-1).id));
@@ -775,4 +789,179 @@ test("saved review lookup rechecks export and queued opening ownership", async (
     assert.equal(await pending, name === "usable", name);
     assert.equal(page.files.length, name === "usable" ? 1 : 0, name);
   }
+});
+
+test("summary rechecks the partner split on score undo and protects a queued note across a video switch", async () => {
+  const initial = savedPractice(), key = initial.videoKey;
+  const page = summary(initial);
+  const { send } = matchWorker(page.storage);
+  const rally = initial.rallyReviewsByVideo[key].intervals[21];
+  const pick = page.app.nodes.find(n => n["aria-label"] === "Check rally");
+  pick.change({ target: { value: rally.id } });
+  let response;
+  page.chrome.runtime = { sendMessage(message, callback) { response = send(message).then(callback); } };
+  page.button("Confirm first 3 shots").click();
+  await response;
+  page.respond();
+  const confirmed = structuredClone(page.storage.bvState);
+  const edit = (state, previous, version) => send({ type: "STORE_MATCH", key, state, previous, version, checks: confirmed.openingsByVideo[key] });
+  const scored = structuredClone(confirmed);
+  scored.scoresByVideo[key] = labeler.recordScore(scored.rallyReviewsByVideo[key], scored.scoresByVideo[key], rally.id, { result: "A" });
+  assert.equal(await edit(scored, "", "point"), true);
+  page.refresh();
+  assert.match(page.app.text, /7 of 10 won/);
+  assert.ok(page.button("Partner · 5/6 won"));
+  assert.ok(page.button("Server · 2/4 won"));
+  assert.equal(await edit(confirmed, "point", "undo"), true);
+  page.refresh();
+  assert.ok(page.button("Partner · 4/5 won"));
+  assert.match(page.app.text, /6 of 9 won/);
+  const pattern = page.app.nodes.find(n => n.tag === "details" && n.text.includes("6 of 9 won"));
+  pattern.open = true;
+  pattern.toggle();
+  page.button("Bookmark").click();
+  const leaving = send({ type: "STORE_MATCH", state: saved() });
+  await response;
+  assert.equal(await leaving, true);
+  assert.equal(page.storage.bvState.reviewNotesByVideo[key].bookmarks.items[0].intervalId, initial.rallyReviewsByVideo[key].intervals[5].id);
+  assert.deepEqual(page.storage.bvState.scoresByVideo[key], confirmed.scoresByVideo[key]);
+  assert.deepEqual(page.storage.bvState.manualLabelsByVideo[key], initial.manualLabelsByVideo[key]);
+  page.respond();
+  assert.doesNotMatch(page.app.text, /Points won on serve/);
+});
+
+// Private question edits must keep the original saved base across summary refreshes.
+test("bookmark picker survives refresh and a dirty question cannot overwrite another tab", () => {
+  const state = savedPractice(), key = state.videoKey;
+  const page = summary(state);
+  const fold = page.app.nodes.find(n => n.tag === "details" && n.text.includes("Bookmarks"));
+  fold.open = true; fold.toggle();
+  const picker = () => page.app.nodes.find(n => n["aria-label"] === "Rally to bookmark");
+  const field = () => page.app.querySelector("textarea");
+  const type = text => { field().value = text; field().dispatchEvent(new Event("input")); };
+  picker().change({ target: { value: "serve-196" } });
+  type("Draft"); type("");
+  state.reviewNotesByVideo = { [key]: { schema: 1, revision: 1, bookmarks: { videoKey: key, items: [], question: "Who covers?" } } };
+  page.refresh();
+  assert.equal(field().value, "Who covers?");
+  assert.equal(picker().value, "serve-196");
+  type("At the net?");
+  state.reviewNotesByVideo[key].bookmarks.question = "When do I move?";
+  state.reviewNotesByVideo[key].revision++;
+  page.refresh();
+  assert.equal(field().value, "At the net?");
+  assert.match(page.app.text, /Saved: When do I move/);
+  let sends = 0;
+  page.chrome.runtime = { sendMessage() { sends++; throw Error("Disconnected"); } };
+  type("On the smash?"); field().change();
+  assert.equal(sends, 0);
+  page.button("Use saved question").click(); page.respond();
+  type("Where do I move?"); field().change(); page.respond();
+  assert.equal(sends, 1);
+  assert.equal(field().value, "Where do I move?");
+  let reply;
+  page.chrome.runtime.sendMessage = (_, done) => { reply = done; };
+  page.button("Retry note").click();
+  const panel = () => page.app.nodes.find(n => n.className === "bv-match-tools");
+  assert.equal(panel().inert, true);
+  reply(false); page.respond();
+  assert.equal(panel().inert, false);
+  assert.equal(field().value, "Where do I move?");
+});
+
+// Errors and Bookmarks share a saved result, not a navigation command.
+test("selecting pressure reveals its neighbours and a bookmark names the winning side", () => {
+  const state = savedPractice(), key = state.videoKey;
+  const page = summary(state);
+  const read = () => page.tools.snapshot(state, key, "active");
+  const point = read().rallies[14];
+  const id = point.id;
+  const items = [page.tools.ref(read(), point)];
+  state.reviewNotesByVideo = { [key]: { schema: 1, bookmarks: { videoKey: key, items, question: "" } } };
+  for (const change of [{ type: "miss", eventId: point.shots[4].eventId }, { type: "call", call: "forced" },
+    { type: "pressure", eventId: point.shots[3].eventId }]) {
+    state.reviewNotesByVideo[key].errors = { [id]: page.errors.edit({ ...read(), rallyId: id }, change) };
+  }
+  page.refresh();
+  function open(name) {
+    const fold = page.app.nodes.find(n => n.tag === "details" && n.text.includes(name));
+    fold.open = true; fold.toggle();
+    return fold;
+  }
+  assert.match(open("Bookmarks").text, /Side B won/);
+  open("Errors");
+  page.app.nodes.find(n => n["aria-label"] === "Review a miss").change({ target: { value: id } });
+  page.button("Select pressure shot").click();
+  const list = page.app.nodes.find(n => n["aria-label"] === "Rally 15 shots");
+  assert.equal(list.children.length, 5);
+  assert.match(list.children[3].text, /Pressure · Shot 4 · B2 Block/);
+  assert.equal(list.children[3].focused, true);
+});
+
+// A successful bookmark edit acknowledges the order only, not a previously rejected question.
+test("an unsaved question keeps its own retry after a bookmark succeeds", async () => {
+  const state = savedPractice(), key = state.videoKey;
+  const page = summary(state), worker = matchWorker(page.storage);
+  let response;
+  page.chrome.runtime = { sendMessage(message, callback) { response = worker.send(message).then(callback); } };
+  const fold = page.app.nodes.find(n => n.tag === "details" && n.text.includes("Bookmarks"));
+  fold.open = true; fold.toggle();
+  const field = page.app.querySelector("textarea");
+  const question = "When should I cover the net?";
+  field.value = question;
+  field.dispatchEvent(new Event("input"));
+  worker.failNext();
+  field.change(); await response; page.respond();
+  page.button("Bookmark").click(); await response; page.respond();
+  const saved = () => page.storage.bvState.reviewNotesByVideo[key].bookmarks;
+  assert.equal(saved().items.length, 1);
+  assert.equal(saved().question, "");
+  assert.match(page.app.text, /Practice question not saved/);
+  page.button("Retry note").click(); await response; page.respond();
+  assert.equal(saved().question, question);
+  assert.equal(saved().items.length, 1);
+  assert.doesNotMatch(page.app.text, /Practice question not saved/);
+});
+
+// A clean question emits no change event on blur, so the input event must retire its own recovery controls.
+test("reverting a failed question clears its retry without discarding a failed bookmark", async () => {
+  const state = savedPractice(), key = state.videoKey;
+  state.reviewNotesByVideo = { [key]: { schema: 1, bookmarks: { videoKey: key, items: [], question: "Cover the net?" } } };
+  const page = summary(state), worker = matchWorker(page.storage);
+  let response;
+  page.chrome.runtime = { sendMessage(message, callback) { response = worker.send(message).then(callback); } };
+  const fold = page.app.nodes.find(n => n.tag === "details" && n.text.includes("Bookmarks"));
+  fold.open = true; fold.toggle();
+  const field = () => page.app.querySelector("textarea");
+  const type = text => { field().value = text; field().dispatchEvent(new Event("input")); };
+  worker.failNext();
+  type("Who takes the lift?"); field().change(); await response; page.respond();
+  assert.ok(page.button("Retry note"));
+  type("Cover the net?");
+  assert.equal(page.button("Retry note"), undefined);
+  assert.doesNotMatch(page.app.text, /not saved/i);
+  worker.failNext();
+  page.button("Bookmark").click(); await response; page.respond();
+  type("Move forward?"); type("Cover the net?");
+  page.button("Retry note").click(); await response; page.respond();
+  const saved = page.storage.bvState.reviewNotesByVideo[key].bookmarks;
+  assert.equal(saved.items.length, 1);
+  assert.equal(saved.question, "Cover the net?");
+});
+
+// Reviewed rallies use the same number as the editor; exports retain the immutable addition ID.
+test("added rallies show a number and time while CSV keeps the saved identity", async () => {
+  const { state, doc, labels } = comparison();
+  const id = crypto.randomUUID();
+  state.rallyReviewsByVideo[state.videoKey] = labeler.addInterval(labeler.normalizeDocument(doc), 1184, 1191, { ...doc.intervals[0], id });
+  labels.push({ eventId: "serve-added", startSec: 1184, shot: "Serve", player: "A" },
+    { eventId: "overrun", startSec: 1189, endSec: 1192, shot: "Lift", player: "B" });
+  const page = manualPage(state);
+  const table = page.app.nodes.find(n => n["aria-label"] === "Reviewed rallies");
+  const rally = table.nodes.find(node => node.tag === "tr" && node.children[0]?.text === "Rally 2");
+  assert.equal(rally?.children[1].text, "19:44.000");
+  assert.match(page.controls()[1]["aria-label"], /Rally 2 · 19:44\.000/);
+  assert.match(page.open(3), /Ends after Rally 2/);
+  assert.ok(!page.app.text.includes(id));
+  assert.ok((await page.csv("Rallies")).includes(`${id},1184.000,1191.000,`));
 });

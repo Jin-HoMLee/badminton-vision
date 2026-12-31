@@ -1,3 +1,4 @@
+import { savedPractice } from "./review-match.mjs";
 import { reviewCases } from "./saved-review-cases.mjs";
 import { matchWorker } from "./match-worker.mjs";
 import rallyModel from "../src/rally-labeler.js";
@@ -27,6 +28,7 @@ const contentBundleSources = [
   "src/rally-labeler.js",
   "src/state.js",
   "src/ui.js",
+  ...["openings", "doubles", "bookmarks", "errors", "rally-check", "match", "view"].map(name => `src/review-tools/${name}.js`),
   "src/hough-guidance.js",
   "src/content.js"
 ];
@@ -88,6 +90,11 @@ class FakeNode {
     return child;
   }
 
+  append(...children) { children.forEach(child => this.appendChild(child)); }
+  replaceWith(node) {
+    this.parentNode.insertBefore(node, this);
+    this.remove();
+  }
   replaceChildren(...children) {
     this.children = [];
     children.forEach((child) => this.appendChild(child));
@@ -237,7 +244,7 @@ async function createSession({ useWorker = false, videoUrl = "https://www.youtub
       else { hydrated = true; storageReads.push(callback); }
     };
     chromeApi.runtime.sendMessage = (message, callback) => {
-      if (message.type !== "STORE_MATCH") return callback?.();
+      if (!["STORE_MATCH", "REVIEW_NOTE"].includes(message.type)) return callback?.();
       pending.push(worker.send(message).then(callback));
     };
   }
@@ -264,7 +271,7 @@ async function createSession({ useWorker = false, videoUrl = "https://www.youtub
   context.removeEventListener = (name, listener) => { windowListeners[name] = (windowListeners[name] || []).filter((item) => item !== listener); };
   const files = bundle
     ? []
-    : ["src/rally-labeler.js", "src/state.js", "analysis/index.js", "src/calibration.js", "src/panel-layout.js", "src/seed-card.js", "src/fixtures.js", "src/review.js", "src/provenance.js", "src/analysis.js", "src/ui.js", "src/hough-guidance.js", "src/content.js"];
+    : ["src/rally-labeler.js", "src/state.js", "analysis/index.js", "src/calibration.js", "src/panel-layout.js", "src/seed-card.js", "src/fixtures.js", "src/review.js", "src/provenance.js", "src/analysis.js", "src/ui.js", ...contentBundleSources.filter(file => file.includes("review-tools/")), "src/hough-guidance.js", "src/content.js"];
   if (!bundle) {
     context.BVRuntime = {
       startIntegratedRuntime: (options = {}) => {
@@ -2790,7 +2797,11 @@ test("developer rally widget edits, zooms, scrolls, adds, removes, and seeks onl
   const additionId = editor.getAttribute("data-bso-rally-editor");
   const addedBar = panel.querySelector('[data-bso-rally-interval="' + additionId + '"]');
   assert.deepEqual(addedBar.querySelectorAll(".bv-rally-edge").map(edge => edge.getAttribute("aria-label")),
-    ["Resize start of " + additionId, "Resize end of " + additionId]);
+    ["Resize start of Rally 2", "Resize end of Rally 2"]);
+  const addedTime = editor.querySelector("[data-bso-rally-start-input]").value;
+  assert.ok(textOf(editor.querySelector(".bv-rally-editor-heading")).includes("Rally 2 · " + addedTime));
+  assert.ok(addedBar.getAttribute("aria-label").startsWith("Rally 2 from " + addedTime));
+  assert.ok(!textOf(panel.querySelector("[data-bso-rally-unresolved-list]")).includes(additionId));
   editor.querySelector("[data-bso-rally-comment]").value = "A second rally is visible at this media time.";
   editor.querySelector("[data-bso-rally-verifier]").value = "worker-test";
   editor.querySelector("[data-bso-rally-date]").value = "2026-09-20";
@@ -4409,7 +4420,8 @@ test("rally previews own one interval and both panels share validation drafts", 
 // A second editor may save while a user is still choosing a shot.
 test("worker notifications refresh clean shots and protect a conflicting draft", async () => {
   const videoKey = "youtube:real-match";
-  const live = await createSession({ useWorker: true, storedState: { videoKey, labeling: true } });
+  const live = await createSession({ useWorker: true, storedState: { videoKey, labeling: true,
+    reviewNotesByVideo: { [videoKey]: { schema: 1, bookmarks: { videoKey, items: [], question: "Cover the net?" } } } } });
   live.flushStorage();
   await live.drain();
   const panel = () => live.overlayRoot().querySelector(".bv-label-panel");
@@ -4428,6 +4440,8 @@ test("worker notifications refresh clean shots and protect a conflicting draft",
   assert.ok(recovery?.parentNode === panel(), "save recovery must stay outside the scrolling editor body");
   buttonWithText(recovery, "Keep a copy and refresh").click();
   const copy = JSON.parse(panel().querySelector("[data-recovery-copy]").value);
+  assert.equal(Object.hasOwn(copy, "reviewNotes"), false);
+  assert.doesNotMatch(JSON.stringify(copy), /Cover the net/);
   assert.equal(copy.draft.shot, "Drive");
   assert.equal(copy.draft.eventId, "contact");
   assert.match(textOf(panel().querySelector(".bv-feed")), /Clear/);
@@ -5190,4 +5204,165 @@ test("saved review lookup protects the editor from overwriting blocked rallies",
     if (review) assert.deepEqual(structuredClone(stored), review, name);
     else assert.equal(stored.intervals.length, 0);
   }
+});
+
+test("review tools keep the saved hit, bookmarks and playback separate from timing history", async () => {
+  const state = savedPractice();
+  const { live, find, press, key, marks } = await hitEditor(state, state.videoUrl);
+  const current = () => live.context.BVMatchTools.snapshot(live.storage.bvState, key, "active");
+  const row = current().rallies[7];
+  const target = live.context.BVMatchTools.ref(current(), row);
+  const open = { type: "EDIT_RALLY", key, rally: row.id, target, version: current().version };
+  let ok;
+  const reply = response => { ok = response.ok; };
+  live.onMessage(open, {}, reply);
+  assert.equal(ok, true);
+  assert.equal(live.video.currentTime, 12);
+  live.onMessage({ ...open, target: { ...target, startMs: 0 }, type: "GO_TO_SERVE" }, {}, reply);
+  assert.equal(ok, false);
+  assert.equal(live.video.currentTime, 12);
+  live.onMessage({ ...open, type: "GO_TO_SERVE" }, {}, reply);
+  assert.equal(live.video.currentTime, 196);
+  const mark = { type: "REVIEW_NOTE", key, command: { kind: "bookmarks", context: live.context.BVMatchTools.context(current()), value: { items: [target] } } };
+  assert.ok(await live.worker.send(mark));
+  const fold = find(".bv-match-tools").querySelector("details");
+  fold.open = true;
+  fold.dispatchEvent({ type: "toggle" });
+  function choose(kind) {
+    const picker = find('[aria-label="Timing to check"]');
+    picker.selectedIndex = live.context.BVRallyCheck.inspect(current()).findIndex(check => check.kind === kind);
+    assert.notEqual(picker.selectedIndex, -1);
+    picker.dispatchEvent({ type: "change" });
+  }
+  choose("end");
+  press("Preview timing");
+  press("Mark hit");
+  await live.drain();
+  press("Cancel timing");
+  assert.equal(current().rallies.at(-1).endMs, 1003600);
+  choose("gap");
+  press("Add pending rally");
+  await live.drain();
+  assert.equal(current().rallies.length, 38);
+  find("[data-bso-rally-undo]").click();
+  await live.drain();
+  assert.equal(current().rallies.length, 37);
+  assert.ok(await live.worker.send({ ...mark, command: { ...mark.command, context: live.context.BVMatchTools.context(current()), value: { question: "When do I cover the net?" } } }));
+  find("[data-bso-rally-redo]").click();
+  await live.drain();
+  assert.equal(current().rallies.length, 38);
+  assert.equal(current().annotations.bookmarks.question, "When do I cover the net?");
+  const bookmarks = find(".bv-match-tools").querySelectorAll("details").find(node => textOf(node).includes("Bookmarks"));
+  bookmarks.open = true;
+  bookmarks.dispatchEvent({ type: "toggle" });
+  assert.ok(buttonWithText(bookmarks, "Practice question in Match summary"));
+  assert.equal(bookmarks.querySelector("textarea"), null);
+  assert.doesNotMatch(textOf(bookmarks), /When do I cover/);
+  assert.equal(current().annotations.bookmarks.items[0].intervalId, row.id);
+  assert.equal(marks()[0].timeMs, 196000);
+  assert.equal(live.video.currentTime, 196);
+  assert.equal(live.runtimeStarts, 0);
+});
+
+// Import history must distinguish two reviews of the same exchange even when every interval ID repeats.
+test("import undo and redo restore each review’s own break and question", async () => {
+  const state = savedPractice();
+  const { live, find, press, key } = await hitEditor(state, state.videoUrl);
+  const { BVMatchTools: tools, BVRallyCheck: checks } = live.context;
+  const read = () => tools.snapshot(live.storage.bvState, key, "active");
+  const note = (kind, value) => live.worker.send({ type: "REVIEW_NOTE", key, command: { context: tools.context(read()), kind, value } });
+  const { gap } = checks.inspect(read()).find(check => check.gap);
+  assert.ok(await note("breaks", gap));
+  assert.ok(await note("bookmarks", { question: "Who covers the net?" }));
+  press("Import review JSON");
+  const input = live.documentRef.querySelector("[data-bso-rally-import-input]");
+  input.files = [{ name: "review.json", text: () => rallyModel.serialize(state.rallyReviewsByVideo[key]) }];
+  input.dispatchEvent({ type: "change" });
+  await live.drain();
+  assert.notEqual(read().reviewId, gap.reviewId);
+  assert.equal(read().breaks.length, 0);
+  assert.ok(await note("bookmarks", { question: "Who takes the lift?" }));
+  find("[data-bso-rally-undo]").click(); await live.drain();
+  assert.equal(read().reviewId, gap.reviewId);
+  assert.ok(!checks.inspect(read()).some(item => item.gap?.leftId === gap.leftId));
+  assert.equal(read().annotations.bookmarks.question, "Who covers the net?");
+  find("[data-bso-rally-redo]").click(); await live.drain();
+  assert.equal(read().breaks.length, 0);
+  assert.equal(read().annotations.bookmarks.question, "Who takes the lift?");
+});
+
+async function editorAtGap() {
+  const state = savedPractice();
+  const editor = await hitEditor(state, state.videoUrl);
+  const { live, find, key } = editor;
+  const tools = () => find(".bv-match-tools");
+  const fold = tools().querySelector("details");
+  fold.open = true;
+  fold.dispatchEvent({ type: "toggle" });
+  const read = () => live.context.BVMatchTools.snapshot(live.storage.bvState, key, "active");
+  const checks = live.context.BVRallyCheck.inspect(read());
+  const picker = find('[aria-label="Timing to check"]');
+  picker.selectedIndex = checks.findIndex(check => check.gap);
+  const gap = checks[picker.selectedIndex].gap;
+  picker.dispatchEvent({ type: "change" });
+  await live.drain();
+  return { ...editor, gap, read, tools };
+}
+
+// Editor recovery: a storage rejection alone is not evidence that another tab edited the gap.
+test("pending gap and import history remain retryable after a storage rejection", async () => {
+  const { live, press, find, key, panel, read, gap } = await editorAtGap();
+  async function retry(action) {
+    const before = read();
+    live.worker.failNext();
+    action(); await live.drain();
+    assert.equal(read().version, before.version);
+    assert.ok(buttonWithText(panel(), "Retry save"));
+    press("Retry save"); await live.drain();
+    assert.notEqual(read().version, before.version);
+  }
+  await retry(() => press("Add pending rally"));
+  assert.ok(read().rallies.some(row => row.startMs === gap.startMs && row.endMs === gap.endMs));
+  const original = read().reviewId;
+  const text = rallyModel.serialize(live.storage.bvState.rallyReviewsByVideo[key]);
+  press("Import review JSON");
+  const input = live.documentRef.querySelector("[data-bso-rally-import-input]");
+  input.files = [{ name: "review.json", text: () => text }];
+  await retry(() => input.dispatchEvent({ type: "change" }));
+  const imported = read().reviewId;
+  assert.notEqual(imported, original);
+  await retry(() => find("[data-bso-rally-undo]").click());
+  assert.equal(read().reviewId, original);
+  await retry(() => find("[data-bso-rally-redo]").click());
+  assert.equal(read().reviewId, imported);
+});
+
+// The first bookmark enters the worker queue before undo, but the editor has not received its notification yet.
+test("a new addition at the same paused time cannot inherit a retired bookmark", async () => {
+  const state = savedPractice();
+  const { live, press, find, key } = await hitEditor(state, state.videoUrl);
+  const tools = live.context.BVMatchTools;
+  const read = () => tools.snapshot(live.storage.bvState, key, "active");
+  press("Add missing rally"); await live.drain();
+  const match = read(), first = match.rallies.find(row => row.startMs === 12000);
+  const ref = tools.ref(match, first);
+  const save = live.worker.send({ type: "REVIEW_NOTE", key, command: { kind: "bookmarks", context: tools.context(match), value: { items: [ref] } } });
+  find("[data-bso-rally-undo]").click();
+  press("Add missing rally");
+  assert.ok(await save); await live.drain();
+  const current = read();
+  assert.notEqual(current.rallies.find(row => row.startMs === first.startMs).id, first.id);
+  assert.equal(live.context.BVBookmarks.project(current).rows[0].status, "missing");
+});
+
+// Rally check must not offer to undo a break whose neighbouring boundaries changed.
+test("break undo disappears when the marked gap no longer exists", async () => {
+  const { live, press, key, read, tools, gap } = await editorAtGap();
+  press("Mark break"); await live.drain();
+  assert.ok(buttonWithText(tools(), "Undo break"));
+  const next = structuredClone(live.storage.bvState);
+  next.rallyReviewsByVideo[key] = rallyModel.resizeInterval(next.rallyReviewsByVideo[key], gap.leftId, "end", gap.startMs / 1000 + 1);
+  assert.ok(await live.worker.send({ type: "STORE_MATCH", key, previous: read().version, version: "retimed", checks: read().confirmations, state: next }));
+  assert.equal(read().breaks.length, 1);
+  assert.equal(buttonWithText(tools(), "Undo break"), undefined);
 });

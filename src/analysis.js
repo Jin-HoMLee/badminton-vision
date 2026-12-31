@@ -895,7 +895,7 @@
     }
     return inScope;
   }
-  function groupLabels(rows, records) {
+  function groupLabels(rows, records, rallyName) {
     var groups = rows.map(function (row) {
       return { id: row.rally_id, start: Math.round(row.start_sec * 1000), end: Math.round(row.end_sec * 1000), items: [] };
     });
@@ -914,7 +914,7 @@
       else if (record.startSec == null) reason = "Missing start time";
       else if (record.invalidEnd || (end != null && end < ms)) reason = "Invalid end time";
       else if (!group || ms < group.start) reason = "Outside the reviewed rallies";
-      else if (end != null && end > group.end) reason = "Ends after " + group.id;
+      else if (end != null && end > group.end) reason = "Ends after " + (rallyName ? rallyName(group.id) : group.id);
       (reason ? apart : group.items).push({ record: record, reason: reason });
     });
     // Derived spans are presentation only. Signatures and exports use the raw record.
